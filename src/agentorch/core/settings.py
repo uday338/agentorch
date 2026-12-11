@@ -20,3 +20,4 @@ class Settings(BaseSettings):
     anthropic_model: str | None = None
     openai_api_key: SecretStr | None = None
     openai_model: str | None = None
+    anthropic_base_url: str | None = None
