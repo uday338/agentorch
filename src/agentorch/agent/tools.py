@@ -5,11 +5,18 @@ class ToolError(Exception):
     """A tool failed in a way the model should hear about."""
 
 
+BLOCKED_NAMES = {".env", ".git"}
+
+
 def safe_path(workspace: Path, path: str) -> Path:
     """Turn the model's path into a real path, but only if it stays inside the workspace."""
-    full = (workspace / path).resolve()
-    if not full.is_relative_to(workspace.resolve()):
+    root = workspace.resolve()
+    full = (root / path).resolve()
+    if not full.is_relative_to(root):
         raise ToolError(f"path is outside the workspace: {path}")
+    # check only the parts inside the workspace, e.g. ".git/config" -> (".git", "config")
+    if any(part in BLOCKED_NAMES for part in full.relative_to(root).parts):
+        raise ToolError(f"access to {path} is blocked")
     return full
 
 
