@@ -1,0 +1,17 @@
+{
+  "servers": {
+    "github": {
+      "url": "https://api.githubcopilot.com/mcp/",
+      "headers": {"Authorization": "Bearer ${GITHUB_TOKEN}"},
+      "tools": ["get_me"],
+      "trust_annotations": true,
+      "disabled": true
+    },
+    "codegraph": {
+      "command": "uv",
+      "args": ["run", "agentorch", "mcp-server", "--root", "."],
+      "trust_annotations": true,
+      "disabled": true
+    }
+  }
+}
