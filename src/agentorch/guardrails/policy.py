@@ -55,6 +55,10 @@ BLOCK_RULES: list[tuple[re.Pattern[str], str]] = [
 # Any of these can chain or redirect commands, so the safe list can't vouch for them.
 SHELL_OPERATORS = re.compile(r"[;&|<>`]|\$\(")
 
+# A path that may point outside the workspace: /etc, C:\..., C:/..., ~, .. (read_file has a
+# fence for this; a command does not, so `cat C:/other/secret.txt` must not run unasked).
+OUTSIDE_PATH = re.compile(r"(^|\s|[\"'=])(/|~|[a-z]:[\\/]|\\\\)|(^|[\s\"'=/\\])\.\.([\\/]|\s|$)")
+
 # Commands that only look at things (or run the project's own tests/linters).
 SAFE_COMMANDS = (
     "ls", "dir", "pwd", "echo", "cat", "type", "head", "tail", "wc", "tree", "grep", "rg",
@@ -74,6 +78,8 @@ def check_command(command: str) -> Verdict:
             return Verdict("block", why)
     if SHELL_OPERATORS.search(normalized):
         return Verdict("ask", "uses shell operators (; & | < > or backticks)")
+    if OUTSIDE_PATH.search(normalized):
+        return Verdict("ask", "mentions a path that may be outside the workspace")
     for safe in SAFE_COMMANDS:
         if normalized == safe or normalized.startswith(safe + " "):
             return Verdict("allow", f"'{safe}' is on the safe list")

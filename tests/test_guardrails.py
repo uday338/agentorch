@@ -68,6 +68,34 @@ def test_dangerous_commands_are_blocked(command):
     assert check_command(command).decision == "block"
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat /etc/passwd",
+        "type C:\\Users\\someone\\secret.txt",
+        "cat C:/Users/someone/secret.txt",
+        "head ../other_project/config.py",
+        "cat ~/notes.txt",
+        "grep -r password /",
+        "ls ..",
+        "type \\\\server\\share\\file.txt",
+    ],
+)
+def test_safe_commands_that_reach_outside_the_workspace_need_approval(command):
+    verdict = check_command(command)
+
+    assert verdict.decision == "ask"
+    assert "outside the workspace" in verdict.reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["cat src/app.py", "ls src/agentorch", "git diff -- src/a.py", "uv run pytest tests/x.py -q"],
+)
+def test_paths_inside_the_workspace_stay_allowed(command):
+    assert check_command(command).decision == "allow"
+
+
 def test_env_example_is_not_blocked():
     assert check_command("cat .env.example").decision == "allow"
 
