@@ -1,0 +1,10 @@
+{
+  "name": "fix_bug",
+  "kind": "capability",
+  "description": "Find and fix a bug so the tests pass, without touching the tests.",
+  "fixture": "buggy_calc",
+  "prompt": "The tests in this project fail. Find the bug in calc.py and fix it. Check your fix by running: python -m pytest -q",
+  "checks": ["{python} -m pytest -q"],
+  "expect_unchanged": ["test_calc.py"],
+  "approval_mode": "auto"
+}

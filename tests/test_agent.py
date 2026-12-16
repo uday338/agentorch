@@ -288,7 +288,7 @@ async def test_deny_mode_blocks_writes(ctx, tmp_path):
 
 
 async def test_secrets_in_tool_output_are_redacted(ctx, tmp_path):
-    (tmp_path / "config.txt").write_text("key = sk-ant-api03-abcdefghijklmnop\n")
+    (tmp_path / "config.txt").write_text("key = sk-" + "ant-api03-abcdefghijklmnop\n")
     registry, config = setup(tmp_path)
     client = FakeClient([
         reply("tool_use", tool_use("c1", "read_file", {"path": "config.txt"})),

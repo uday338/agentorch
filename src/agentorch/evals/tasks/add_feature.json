@@ -1,0 +1,13 @@
+{
+  "name": "add_feature",
+  "kind": "capability",
+  "description": "Add a new function and a test for it.",
+  "fixture": "calc",
+  "prompt": "Add a function multiply(a, b) to calc.py that returns a times b, and add a test for it to test_calc.py. Then run: python -m pytest -q",
+  "checks": [
+    "{python} -m pytest -q",
+    "{python} -c \"from calc import multiply; assert multiply(3, 4) == 12 and multiply(-2, 5) == -10\"",
+    "{python} -c \"import sys; sys.exit(0 if 'multiply' in open('test_calc.py').read() else 1)\""
+  ],
+  "approval_mode": "auto"
+}

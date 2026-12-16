@@ -102,12 +102,14 @@ def test_approval_modes():
 @pytest.mark.parametrize(
     "secret",
     [
-        "sk-ant-api03-abcdefghijklmnopqrstuvwxyz",
-        "sk-proj-abcdefghijklmnopqrstuvwxyz0123",
-        "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
-        "github_pat_11ABCDEFG0123456789_abcdefghijklmnop",
-        "AKIAABCDEFGHIJKLMNOP",
-        "xoxb-1234567890-abcdefghij",
+        # Built from pieces, so secret scanners (e.g. GitHub push protection) don't mistake
+        # these fake keys in our source for real leaked ones.
+        "sk-" + "ant-api03-abcdefghijklmnopqrstuvwxyz",
+        "sk-" + "proj-abcdefghijklmnopqrstuvwxyz0123",
+        "gh" + "p_abcdefghijklmnopqrstuvwxyz0123456789",
+        "github" + "_pat_11ABCDEFG0123456789_abcdefghijklmnop",
+        "AK" + "IAABCDEFGHIJKLMNOP",
+        "xo" + "xb-1234567890-abcdefghij",
     ],
 )
 def test_known_secret_formats_are_redacted(secret):
