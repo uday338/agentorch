@@ -88,6 +88,31 @@ def tool_result(call_id: str, output: str, is_error: bool) -> dict[str, Any]:
     return {"type": "tool_result", "tool_use_id": call_id, "content": output, "is_error": is_error}
 
 
+def add_user_text(messages: list[dict[str, Any]], text: str) -> None:
+    """Add user text to the conversation. If the last message is already the user's (e.g. tool
+    results), the text joins it: user and assistant turns must alternate."""
+    if not messages or messages[-1]["role"] != "user":
+        messages.append({"role": "user", "content": text})
+        return
+    last = messages[-1]
+    if isinstance(last["content"], str):
+        last["content"] = [{"type": "text", "text": last["content"]}]
+    last["content"].append({"type": "text", "text": text})
+
+
+def repair_conversation(messages: list[dict[str, Any]]) -> None:
+    """After a crash, the last assistant message may have tool_use blocks that never got a
+    tool_result, and the API rejects such a conversation. Answer them, so it can continue."""
+    if not messages or messages[-1]["role"] != "assistant":
+        return
+    content = messages[-1]["content"]
+    calls = [b for b in content if isinstance(b, dict) and b.get("type") == "tool_use"]
+    if calls:
+        messages.append({"role": "user", "content": [
+            tool_result(c["id"], "Not run: the run was interrupted.", True) for c in calls
+        ]})  # fmt: skip
+
+
 def drain_mailbox(mailbox: asyncio.Queue[str] | None, messages: list[dict[str, Any]]) -> list[str]:
     """Messages the user sent while the agent was busy join the latest user turn.
 
@@ -96,16 +121,10 @@ def drain_mailbox(mailbox: asyncio.Queue[str] | None, messages: list[dict[str, A
     texts: list[str] = []
     while mailbox is not None and not mailbox.empty():
         texts.append(mailbox.get_nowait())
-    if not texts:
-        return texts
-    last = messages[-1]
-    if last["role"] != "user":
-        messages.append({"role": "user", "content": []})
-        last = messages[-1]
-    if isinstance(last["content"], str):
-        last["content"] = [{"type": "text", "text": last["content"]}]
     for text in texts:
-        last["content"].append({"type": "text", "text": f"[New message from the user] {text}"})
+        if messages[-1]["role"] != "user":  # mid-run the last message is always the user's
+            messages.append({"role": "user", "content": []})
+        add_user_text(messages, f"[New message from the user] {text}")
     return texts
 
 

@@ -33,6 +33,13 @@ class Settings(BaseSettings):
     context_chars: int = 200_000  # above this, old tool output is cleared (~50k tokens)
     # ask: you approve risky actions; auto: allow them (sandboxes only); deny: refuse them
     approval_mode: Literal["ask", "auto", "deny"] = "ask"
+    command_time_limit: float = 120  # seconds before run_command is stopped
+
+    # --- The judge ---
+    # Commands that must pass before work is accepted, as JSON: ["uv run pytest -q"].
+    # They come from YOU (here), never from an API request: they run without guardrails.
+    judge_checks: list[str] = []
+    max_revisions: int = 2
 
     # --- Code search (RAG) ---
     embed_base_url: str = "http://localhost:11434"  # Ollama
