@@ -1,40 +1,229 @@
-from pathlib import Path
+"""The agent loop.
 
-from agentorch.agent.tools import TOOLS, run_tool
+    ┌─► top of round: cancelled? mailbox messages? over budget? context too big?
+    │        │
+    │   call the model with the whole conversation
+    │        │
+    │   no tool calls ──► done: return the final text
+    │        │
+    │   for each tool call:  guardrail ─► block / ask the user / allow
+    │                                         │
+    │                                  run the tool ─► redact secrets ─► offload if huge
+    │        │
+    └── send all tool results back as one user message
+
+Everything the loop needs is passed in (client, tools, approver, event sink), so tests can
+hand it fakes: a fake model, a fake user who says yes or no.
+"""
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+from agentorch.agent.compaction import compact_messages, offload_large_output
+from agentorch.agent.prompts import SYSTEM_PROMPT
+from agentorch.agent.registry import ToolRegistry, cut_output
+from agentorch.agent.usage import Usage
 from agentorch.core.context import Ctx
+from agentorch.guardrails.policy import ApprovalMode, Verdict, apply_mode, check_tool_call
+from agentorch.guardrails.secrets import redact_secrets
+
+# approver(tool_name, tool_input, reason) -> True if the user says yes
+Approver = Callable[[str, dict[str, Any], str], Awaitable[bool]]
+# on_event(event_type, data): for printing progress, saving to the DB, streaming over SSE
+EventSink = Callable[[str, dict[str, Any]], Awaitable[None]]
+StopReason = Literal["done", "max_loop", "budget", "cancelled", "max_tokens", "refusal"]
+
+STOP_MESSAGES = {
+    "max_loop": "(stopped: too many tool rounds)",
+    "budget": "(stopped: the token budget is used up)",
+    "cancelled": "(stopped: the run was cancelled)",
+    "max_tokens": "(stopped: the reply was cut off at max_tokens)",
+    "refusal": "(stopped: the model declined this request)",
+}
+
+
+@dataclass
+class AgentConfig:
+    model: str
+    system: str = SYSTEM_PROMPT
+    max_loop: int = 20
+    max_tokens: int = 4096
+    token_budget: int = 300_000
+    context_chars: int = 200_000
+    approval_mode: ApprovalMode = "ask"
+    workspace: Path | None = None  # where huge tool outputs are offloaded; None = just cut them
+
+
+@dataclass
+class RunResult:
+    text: str
+    stop: StopReason
+    rounds: int
+    usage: Usage = field(default_factory=Usage)
+
+
+async def deny_all(name: str, tool_input: dict[str, Any], reason: str) -> bool:
+    """The default approver: nobody is there to say yes."""
+    return False
+
+
+async def _ignore(event: str, data: dict[str, Any]) -> None:
+    return None
+
+
+def block_to_dict(block: Any) -> dict[str, Any]:
+    """SDK response blocks -> plain dicts, so the conversation can be saved as JSON and sent
+    back to the API unchanged. (Thinking blocks must go back untouched, signature included.)"""
+    if isinstance(block, dict):
+        return block
+    if hasattr(block, "model_dump"):
+        return block.model_dump(mode="json", exclude_none=True)
+    return {k: v for k, v in vars(block).items() if v is not None}
+
+
+def tool_result(call_id: str, output: str, is_error: bool) -> dict[str, Any]:
+    return {"type": "tool_result", "tool_use_id": call_id, "content": output, "is_error": is_error}
+
+
+def drain_mailbox(mailbox: asyncio.Queue[str] | None, messages: list[dict[str, Any]]) -> list[str]:
+    """Messages the user sent while the agent was busy join the latest user turn.
+
+    They are added to the LAST user message (next to any tool results), never as a separate
+    message, so every tool_use is still answered by the very next message."""
+    texts: list[str] = []
+    while mailbox is not None and not mailbox.empty():
+        texts.append(mailbox.get_nowait())
+    if not texts:
+        return texts
+    last = messages[-1]
+    if last["role"] != "user":
+        messages.append({"role": "user", "content": []})
+        last = messages[-1]
+    if isinstance(last["content"], str):
+        last["content"] = [{"type": "text", "text": last["content"]}]
+    for text in texts:
+        last["content"].append({"type": "text", "text": f"[New message from the user] {text}"})
+    return texts
 
 
 async def run_agent(
-    ctx: Ctx, client, model: str, messages: list, workspace: Path, max_loop: int = 10
-) -> str:
-    """Run the tool loop until the model stops asking for tools. Returns its final text."""
-    for round_number in range(1, max_loop + 1):
-        ctx.log.info("calling_model", round=round_number)
+    ctx: Ctx,
+    client: Any,
+    messages: list[dict[str, Any]],
+    registry: ToolRegistry,
+    config: AgentConfig,
+    *,
+    approver: Approver = deny_all,
+    on_event: EventSink | None = None,
+    cancel: asyncio.Event | None = None,
+    mailbox: asyncio.Queue[str] | None = None,
+) -> RunResult:
+    """Run the tool loop until the model stops asking for tools, or a limit is hit.
+
+    `messages` is updated in place: afterwards it holds the whole conversation, so you can
+    append another user message and call run_agent again to continue."""
+    emit = on_event or _ignore
+    usage = Usage()
+    last_text = ""
+
+    async def finish(stop: StopReason, rounds: int) -> RunResult:
+        text = last_text if stop == "done" else STOP_MESSAGES[stop]
+        text = redact_secrets(text)
+        await emit("done", {"stop": stop, "text": text, "rounds": rounds, **usage.to_dict()})
+        ctx.log.info("run_finished", stop=stop, rounds=rounds, tokens=usage.total_tokens)
+        return RunResult(text, stop, rounds, usage)
+
+    async def run_one(call: dict[str, Any]) -> dict[str, Any]:
+        name, tool_input, call_id = call["name"], call.get("input") or {}, call["id"]
+        tool = registry.get(name)
+        verdict = check_tool_call(tool, tool_input) if tool else Verdict("allow", "unknown tool")
+        verdict = apply_mode(verdict, config.approval_mode)
+        ctx.log.info("tool_call", tool=name, decision=verdict.decision, reason=verdict.reason)
+        await emit(
+            "tool_call",
+            {"id": call_id, "name": name, "input": tool_input, "decision": verdict.decision,
+             "reason": verdict.reason},
+        )  # fmt: skip
+
+        if verdict.decision == "block":
+            output, is_error = f"Blocked by a guardrail: {verdict.reason}.", True
+        elif verdict.decision == "ask":
+            await emit("approval_needed", {"id": call_id, "name": name, "input": tool_input,
+                                           "reason": verdict.reason})  # fmt: skip
+            approved = await approver(name, tool_input, verdict.reason)
+            await emit("approval_result", {"id": call_id, "approved": approved})
+            if approved:
+                output, is_error = await registry.run(name, tool_input)
+            else:
+                output = "The user did not approve this action. Don't retry it; do something else."
+                is_error = True
+        else:
+            output, is_error = await registry.run(name, tool_input)
+
+        output = redact_secrets(output)
+        if config.workspace is not None:
+            output = offload_large_output(output, config.workspace, call_id)
+        else:
+            output = cut_output(output)
+        await emit("tool_result", {"id": call_id, "name": name, "is_error": is_error,
+                                   "output": cut_output(output, 2_000)})  # fmt: skip
+        return tool_result(call_id, output, is_error)
+
+    for round_number in range(1, config.max_loop + 1):
+        # ---- top of the round: everything that can stop or steer the run ----
+        if cancel is not None and cancel.is_set():
+            return await finish("cancelled", round_number - 1)
+        for text in drain_mailbox(mailbox, messages):
+            await emit("user_message", {"text": text})
+        if usage.total_tokens >= config.token_budget:
+            return await finish("budget", round_number - 1)
+        cleared = compact_messages(messages, config.context_chars)
+        if cleared:
+            await emit("context_compacted", {"cleared_tool_results": cleared})
+
+        # ---- call the model ----
+        ctx.log.info("calling_model", round=round_number, messages=len(messages))
         response = await client.messages.create(
-            model=model,
-            max_tokens=1000,
+            model=config.model,
+            max_tokens=config.max_tokens,
+            system=config.system,
             messages=messages,
-            tools=TOOLS,
+            tools=registry.schemas(),
         )
-        messages.append({"role": "assistant", "content": response.content})
+        usage.add(config.model, getattr(response, "usage", None))
+        content = [block_to_dict(b) for b in response.content]
+        messages.append({"role": "assistant", "content": content})
 
-        if response.stop_reason != "tool_use":
-            return "".join(b.text for b in response.content if b.type == "text")
+        text = "".join(b.get("text", "") for b in content if b.get("type") == "text").strip()
+        if text:
+            last_text = text
+            await emit("assistant_text", {"round": round_number, "text": redact_secrets(text)})
 
+        calls = [b for b in content if b.get("type") == "tool_use"]
+        stop = response.stop_reason
+
+        if stop != "tool_use" or not calls:
+            if calls:  # e.g. cut off at max_tokens mid-call: every tool_use still needs a result
+                messages.append({"role": "user", "content": [
+                    tool_result(c["id"], "Not run: the reply was cut off.", True) for c in calls
+                ]})  # fmt: skip
+            if stop == "pause_turn":  # the server paused a long turn; just continue it
+                continue
+            if stop in ("max_tokens", "refusal"):
+                return await finish(stop, round_number)
+            return await finish("done", round_number)
+
+        # ---- run the tools, then send ALL results back in ONE user message ----
         results = []
-        for block in response.content:
-            if block.type == "tool_use":
-                ctx.log.info("tool_called", tool=block.name, input=block.input)
-                output, is_error = run_tool(block.name, block.input, workspace)
-                results.append(
-                    {
-                        "type": "tool_result",
-                        "tool_use_id": block.id,
-                        "content": output,
-                        "is_error": is_error,
-                    }
-                )
+        for call in calls:
+            if cancel is not None and cancel.is_set():
+                results.append(tool_result(call["id"], "Not run: the run was cancelled.", True))
+            else:
+                results.append(await run_one(call))
         messages.append({"role": "user", "content": results})
 
-    ctx.log.warning("max_loop_reached", max_loop=max_loop)
-    return "(stopped: too many tool rounds)"
+    ctx.log.warning("max_loop_reached", max_loop=config.max_loop)
+    return await finish("max_loop", config.max_loop)

@@ -1,6 +1,7 @@
 """Logging setup. Named logs.py, not logging.py, so it never hides Python's own logging module."""
 
 import logging
+import sys
 
 import structlog
 
@@ -18,6 +19,9 @@ def configure_logging(level: str = "INFO", json: bool = False) -> None:
         wrapper_class=structlog.make_filtering_bound_logger(
             logging.getLevelNamesMapping()[level.upper()]
         ),
+        # Logs go to stderr, never stdout: the MCP server speaks its protocol over stdout,
+        # and a stray log line there would corrupt every message.
+        logger_factory=structlog.PrintLoggerFactory(file=sys.stderr),
     )
 
 

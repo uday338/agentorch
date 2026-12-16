@@ -1,11 +1,22 @@
+"""Built-in tools: read, list, edit and create files, and run shell commands.
+
+Each tool is a plain function + a Pydantic model that describes its input. The functions do the
+work; the guardrails that decide WHETHER a call may run live in guardrails/policy.py and are
+applied by the agent loop. (Mechanism here, policy there.)
+"""
+
+import asyncio
+import sys
 from pathlib import Path
 
+from pydantic import BaseModel, Field
 
-class ToolError(Exception):
-    """A tool failed in a way the model should hear about."""
+from agentorch.agent.registry import Tool, ToolError, ToolRegistry, cut_output, tool_from_model
 
+__all__ = ["ToolError", "builtin_tools", "run_tool", "safe_path"]
 
-BLOCKED_NAMES = {".env", ".git"}
+BLOCKED_NAMES = {".env", ".git"}  # secrets and git's internals: never readable, never editable
+MAX_LIST = 500  # most entries list_files returns
 
 
 def safe_path(workspace: Path, path: str) -> Path:
@@ -20,20 +31,37 @@ def safe_path(workspace: Path, path: str) -> Path:
     return full
 
 
-def read_file(workspace: Path, path: str) -> str:
-    return safe_path(workspace, path).read_text(encoding="utf-8", newline="")
+# ---------- file tools ----------
+
+
+def read_file(
+    workspace: Path, path: str, start_line: int | None = None, end_line: int | None = None
+) -> str:
+    text = safe_path(workspace, path).read_text(encoding="utf-8", newline="")
+    if start_line is None and end_line is None:
+        return text
+    lines = text.splitlines(keepends=True)
+    start = (start_line or 1) - 1
+    end = end_line or len(lines)
+    return "".join(lines[start:end]) or f"(no lines {start + 1}-{end}; the file has {len(lines)})"
 
 
 def list_files(workspace: Path, path: str = ".") -> str:
     folder = safe_path(workspace, path)
-    names = sorted(p.name + ("/" if p.is_dir() else "") for p in folder.iterdir())
+    names = sorted(
+        p.name + ("/" if p.is_dir() else "")
+        for p in folder.iterdir()
+        if p.name not in BLOCKED_NAMES
+    )
+    if len(names) > MAX_LIST:
+        names = names[:MAX_LIST] + [f"... and {len(names) - MAX_LIST} more"]
     return "\n".join(names) or "(empty folder)"
 
 
 def edit_file(workspace: Path, path: str, old_text: str, new_text: str) -> str:
     file = safe_path(workspace, path)
     content = file.read_text(encoding="utf-8", newline="")
-    count = content.count(old_text)
+    count = content.count(old_text) if old_text else 0
     if count != 1:
         raise ToolError(
             f"old_text must appear exactly once in {path}, but it appears {count} times"
@@ -42,57 +70,145 @@ def edit_file(workspace: Path, path: str, old_text: str, new_text: str) -> str:
     return f"Edited {path}"
 
 
-TOOLS = [
-    {
-        "name": "read_file",
-        "description": "Read a text file in the project and return its contents.",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "path": {"type": "string", "description": "Path relative to the project"}
-            },
-            "required": ["path"],
-        },
-    },
-    {
-        "name": "list_files",
-        "description": "List the files and folders inside a folder of the project.",
-        "input_schema": {
-            "type": "object",
-            "properties": {"path": {"type": "string", "description": "Folder path, default '.'"}},
-        },
-    },
-    {
-        "name": "edit_file",
-        "description": (
-            "Replace old_text with new_text in a file. old_text must appear exactly once, "
-            "so include enough surrounding lines to make it unique."
-        ),
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "path": {"type": "string"},
-                "old_text": {"type": "string"},
-                "new_text": {"type": "string"},
-            },
-            "required": ["path", "old_text", "new_text"],
-        },
-    },
-]
+def create_file(workspace: Path, path: str, content: str) -> str:
+    file = safe_path(workspace, path)
+    if file.exists():
+        raise ToolError(f"{path} already exists; use edit_file to change it")
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(content, encoding="utf-8", newline="")
+    return f"Created {path} ({len(content)} characters)"
 
 
-def run_tool(name: str, tool_input: dict, workspace: Path) -> tuple[str, bool]:
-    """Run one tool. Returns (output, is_error). Never raises."""
+# ---------- the terminal ----------
+
+
+async def kill_process_tree(proc: asyncio.subprocess.Process) -> None:
+    """Stop the command and everything it started."""
+    if sys.platform == "win32":
+        # cmd.exe starts the real program as a child; killing only cmd.exe leaves it running
+        killer = await asyncio.create_subprocess_exec(
+            "taskkill",
+            "/F",
+            "/T",
+            "/PID",
+            str(proc.pid),
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        await killer.wait()
+    else:
+        proc.kill()
+    await proc.wait()
+
+
+async def run_command(workspace: Path, command: str, time_limit: float = 60) -> str:
+    """Run a shell command in the workspace. A failing command is NOT a tool error:
+    "exit code: 1" is information the model needs (e.g. which tests failed)."""
+    proc = await asyncio.create_subprocess_shell(
+        command,
+        cwd=workspace,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,  # errors and normal output in one stream
+    )
     try:
-        if name == "read_file":
-            return read_file(workspace, tool_input["path"]), False
-        if name == "list_files":
-            return list_files(workspace, tool_input.get("path", ".")), False
-        if name == "edit_file":
-            output = edit_file(
-                workspace, tool_input["path"], tool_input["old_text"], tool_input["new_text"]
-            )
-            return output, False
-        return f"Error: unknown tool {name}", True
-    except Exception as e:
-        return f"Error: {e}", True
+        output, _ = await asyncio.wait_for(proc.communicate(), time_limit)
+    except TimeoutError:
+        await kill_process_tree(proc)
+        raise ToolError(f"command timed out after {time_limit} seconds: {command}") from None
+    text = output.decode("utf-8", errors="replace")
+    return f"exit code: {proc.returncode}\n{text}"
+
+
+# ---------- what the model sees ----------
+
+
+class ReadFileInput(BaseModel):
+    path: str = Field(description="Path relative to the project, e.g. src/app.py")
+    start_line: int | None = Field(None, ge=1, description="First line to read (1 = top)")
+    end_line: int | None = Field(None, ge=1, description="Last line to read")
+
+
+class ListFilesInput(BaseModel):
+    path: str = Field(".", description="Folder relative to the project; '.' is the top")
+
+
+class EditFileInput(BaseModel):
+    path: str
+    old_text: str = Field(description="Exact text to replace; must appear exactly once")
+    new_text: str = Field(description="Text to put in its place")
+
+
+class CreateFileInput(BaseModel):
+    path: str
+    content: str
+
+
+class RunCommandInput(BaseModel):
+    command: str = Field(description="Shell command, e.g. 'uv run pytest -q'")
+
+
+def builtin_tools(workspace: Path, command_time_limit: float = 60) -> list[Tool]:
+    """The built-in tools, all bound to one workspace folder."""
+
+    async def _read(a: ReadFileInput) -> str:
+        return read_file(workspace, a.path, a.start_line, a.end_line)
+
+    async def _list(a: ListFilesInput) -> str:
+        return list_files(workspace, a.path)
+
+    async def _edit(a: EditFileInput) -> str:
+        return edit_file(workspace, a.path, a.old_text, a.new_text)
+
+    async def _create(a: CreateFileInput) -> str:
+        return create_file(workspace, a.path, a.content)
+
+    async def _run(a: RunCommandInput) -> str:
+        return await run_command(workspace, a.command, command_time_limit)
+
+    return [
+        tool_from_model(
+            "read_file",
+            "Read a text file in the project. For long files, read a range with "
+            "start_line and end_line.",
+            ReadFileInput,
+            _read,
+            "read",
+        ),
+        tool_from_model(
+            "list_files",
+            "List the files and folders inside one folder of the project.",
+            ListFilesInput,
+            _list,
+            "read",
+        ),
+        tool_from_model(
+            "edit_file",
+            "Replace old_text with new_text in a file. old_text must appear exactly once, "
+            "so include enough surrounding lines to make it unique.",
+            EditFileInput,
+            _edit,
+            "write",
+        ),
+        tool_from_model(
+            "create_file",
+            "Create a NEW file with the given content. Fails if the file already exists.",
+            CreateFileInput,
+            _create,
+            "write",
+        ),
+        tool_from_model(
+            "run_command",
+            "Run a shell command in the project folder, e.g. 'uv run pytest -q'. Returns the "
+            f"exit code and output. Commands time out after {command_time_limit:g} seconds.",
+            RunCommandInput,
+            _run,
+            "command",
+        ),
+    ]
+
+
+async def run_tool(name: str, tool_input: dict, workspace: Path) -> tuple[str, bool]:
+    """Run one built-in tool WITHOUT the guardrail checks (they live in the agent loop).
+    Handy for tests and scripts. Returns (output, is_error)."""
+    output, is_error = await ToolRegistry(builtin_tools(workspace)).run(name, tool_input)
+    return cut_output(output), is_error
