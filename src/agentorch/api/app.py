@@ -8,8 +8,9 @@
     POST /runs/{id}/messages           tell it something      {"text": "..."}
     POST /runs/{id}/approve            answer an approval     {"approved": true}
     POST /runs/{id}/cancel             stop it
+    GET  /                             the web page (static/), which uses the routes above
 
-Every route but /healthz needs the X-API-Key header when API_KEY is set in .env.
+Every route but /healthz and the page needs the X-API-Key header when API_KEY is set in .env.
 Run it: uv run agentorch serve   (binds to 127.0.0.1: only this computer can reach it)
 """
 
@@ -19,10 +20,13 @@ import secrets
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from agentorch.api.models import Approve, CreateRun, RunOut, SendMessage
 from agentorch.api.runs import NothingToApprove, RunManager, RunNotFound
@@ -33,6 +37,16 @@ from agentorch.core.settings import Settings
 from agentorch.runtime import make_client, make_config, open_toolbox
 
 KEEPALIVE_SECONDS = 15  # proxies close connections that stay silent too long
+STATIC = Path(__file__).parent / "static"
+
+# Content-Security-Policy: the browser may only run scripts and styles from this server, and
+# the page may not be put in a frame on another site. If some text ever did get rendered as
+# HTML, an injected <script> still wouldn't run. (Defense in depth: app.js never renders
+# untrusted text as HTML in the first place.)
+CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+    "img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+)
 
 
 def create_app(settings: Settings | None = None, *, model_client: Any = None) -> FastAPI:
@@ -168,10 +182,22 @@ def create_app(settings: Settings | None = None, *, model_client: Any = None) ->
 
     app.include_router(router)
 
+    # ---------- the web page ----------
+
+    @app.get("/", include_in_schema=False)
+    async def web_page() -> FileResponse:
+        headers = {"Content-Security-Policy": CSP, "X-Content-Type-Options": "nosniff"}
+        return FileResponse(STATIC / "index.html", headers=headers)
+
+    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
     @app.middleware("http")
     async def request_id(request: Request, call_next: Any) -> Any:
         response = await call_next(request)
         response.headers["X-Request-ID"] = request.headers.get("X-Request-ID", uuid.uuid4().hex)
         return response
+
+    # Added last, so it runs first: a request for an unknown host name never gets further.
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
 
     return app

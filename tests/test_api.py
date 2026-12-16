@@ -1,7 +1,9 @@
 """API tests: the real FastAPI app, in-process (no network), with a fake model."""
 
 import asyncio
+import re
 from contextlib import AsyncExitStack
+from pathlib import Path
 
 import httpx
 import pytest
@@ -21,6 +23,7 @@ def settings_for(tmp_path, **overrides):
         "db_path": tmp_path / "test.db",
         "mcp_config": tmp_path / "no-mcp.json",
         "anthropic_model": "fake-model",
+        "allowed_hosts": ["test"],  # the test client's host name
     }
     # _env_file=None: never read the real .env in tests
     return Settings(_env_file=None, **{**values, **overrides})
@@ -302,3 +305,48 @@ async def test_interrupted_run_with_unanswered_tool_call_can_continue(api_factor
     sent = http.fake.requests[0]["messages"]
     assert sent[2]["content"][0]["tool_use_id"] == "c9"  # the dangling call got an answer
     assert sent[2]["content"][-1]["text"] == "go on"
+
+
+# ---------- the web page ----------
+
+STATIC = Path(__file__).parent.parent / "src" / "agentorch" / "api" / "static"
+
+
+async def test_web_page_is_served_with_a_strict_security_policy(api_factory):
+    http = await api_factory([])
+
+    page = await http.get("/")
+    script = await http.get("/static/app.js")
+
+    assert page.status_code == 200
+    assert '<script src="/static/app.js"' in page.text
+    assert "script-src 'self'" in page.headers["content-security-policy"]
+    assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
+    assert script.status_code == 200
+    assert "javascript" in script.headers["content-type"]
+
+
+async def test_page_needs_no_api_key_but_the_api_does(api_factory):
+    http = await api_factory([], api_key="s3cret-key")
+
+    assert (await http.get("/")).status_code == 200  # the page holds no data or secrets
+    assert (await http.get("/runs")).status_code == 401
+
+
+async def test_unknown_host_names_are_refused(api_factory):
+    # DNS rebinding: evil.example resolves to 127.0.0.1, and the browser sends Host: evil.example
+    http = await api_factory([])
+
+    response = await http.get("/runs", headers={"Host": "evil.example"})
+
+    assert response.status_code == 400
+
+
+def test_the_page_never_parses_text_as_html():
+    """Model output and file contents are untrusted: they must go in with textContent.
+    These are the ways JavaScript turns a string into live HTML."""
+    code = (STATIC / "app.js").read_text(encoding="utf-8")
+
+    risky = re.findall(r"\.(?:inner|outer)HTML\b|insertAdjacentHTML|document\.write|\beval\(", code)
+
+    assert risky == []

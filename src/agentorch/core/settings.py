@@ -53,3 +53,7 @@ class Settings(BaseSettings):
     # --- The web API ---
     db_path: Path = Path("data/agentorch.db")
     api_key: SecretStr | None = None  # if set, every request needs header X-API-Key
+    # Host names the server answers to. Anything else is refused: this stops "DNS rebinding",
+    # where a web page tricks your browser into sending requests to 127.0.0.1. Add your
+    # server's name here only if you serve it on a network (with API_KEY set).
+    allowed_hosts: list[str] = ["127.0.0.1", "localhost"]

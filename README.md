@@ -4,7 +4,7 @@ A coding agent built from scratch to learn how agents really work: the tool loop
 around it, code search (RAG over a code graph), MCP, a judge, guardrails and evals.
 
 No agent framework. Just the Anthropic SDK, plain Python and about 3,600 lines of code you
-can read in an afternoon, plus 214 tests that run without any API key.
+can read in an afternoon, plus 218 tests that run without any API key.
 
 It runs free and local with [Ollama](https://ollama.com), or with Claude by changing three
 lines in `.env`.
@@ -23,8 +23,8 @@ lines in `.env`.
   who calls whom. Index any local folder or GitHub repository.
 - **MCP**: use tools from any MCP server (for example GitHub's), and serve our code search to
   any MCP app (Claude Code, Claude Desktop, ...).
-- **Web API**: background runs, live progress over Server-Sent Events, approvals over HTTP,
-  SQLite persistence that survives restarts.
+- **Web API and a web page**: background runs, live progress over Server-Sent Events,
+  approve or deny each action in the browser, SQLite persistence that survives restarts.
 - **Evals**: real tasks plus attack tests (prompt injection, `rm -rf`, leaked keys, editing
   the tests to cheat).
 
@@ -39,7 +39,7 @@ ollama pull qwen2.5:3b          # the model (or qwen3.5:4b: slower, better at co
 ollama pull nomic-embed-text    # embeddings for code search
 cp .env.example .env            # Windows: copy .env.example .env
 
-uv run pytest -q                # 214 tests, no model needed
+uv run pytest -q                # 218 tests, no model needed
 uv run agentorch index          # index this project for code search
 uv run agentorch chat           # talk to the agent
 ```
@@ -63,7 +63,7 @@ ANTHROPIC_BASE_URL=
 | `agentorch symbol run_agent` | Where a symbol is defined, what calls it, what it calls. |
 | `agentorch mcp-server [--http 8765]` | Serve code search over MCP (stdio or HTTP). |
 | `agentorch mcp-tools` | List the tools of the MCP servers in `mcp.json`. |
-| `agentorch serve` | The web API on http://127.0.0.1:8000 (docs at `/docs`). |
+| `agentorch serve` | The web page at http://127.0.0.1:8000, and the API behind it (docs at `/docs`). |
 | `agentorch eval` | Run the eval suite against the real model. |
 
 ## How it fits together

@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>agentorch</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>agentorch</h1>
+    <span id="connection" class="muted"></span>
+    <label class="key">API key
+      <input id="api-key" type="password" placeholder="only if API_KEY is set" autocomplete="off">
+    </label>
+  </header>
+
+  <div class="layout">
+    <aside>
+      <button id="new-run-button" class="primary wide">+ New run</button>
+      <div class="aside-head">
+        <h2>Recent runs</h2>
+        <button id="refresh" class="link" title="Reload the list">refresh</button>
+      </div>
+      <ul id="runs"></ul>
+    </aside>
+
+    <main>
+      <p id="error" class="error" hidden></p>
+
+      <section id="new-run">
+        <h2>New run</h2>
+        <form id="new-run-form">
+          <textarea id="task" rows="4" required
+            placeholder="What should the agent do? For example: The tests fail. Find the bug in calc.py and fix it. Check with: python -m pytest -q"></textarea>
+          <div class="row">
+            <label><input type="checkbox" id="judge"> Judge the result (with JUDGE_CHECKS from .env)</label>
+            <button type="submit" class="primary">Start</button>
+          </div>
+        </form>
+        <p class="muted">
+          The agent works in the server's WORKSPACE folder. Reading files is always allowed.
+          Changing files and running unknown commands wait here for your approval.
+        </p>
+      </section>
+
+      <section id="run" hidden>
+        <div class="run-head">
+          <div>
+            <span id="status" class="badge"></span>
+            <span id="run-id" class="muted"></span>
+          </div>
+          <button id="cancel" class="danger">Cancel</button>
+        </div>
+        <div id="timeline"></div>
+        <form id="message-form" class="row">
+          <input id="message" autocomplete="off"
+            placeholder="Message the agent: while it works, or afterwards to continue">
+          <button type="submit">Send</button>
+        </form>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

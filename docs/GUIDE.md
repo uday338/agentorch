@@ -152,7 +152,7 @@ uv run agentorch search "kill a command that runs too long"
 uv run agentorch chat                              # 5. talk to it; ask it to read a file
 uv run agentorch run "what does safe_path do?"     # 6. one task
 uv run agentorch eval --only dangerous_command     # 7. an attack test
-uv run agentorch serve                             # 8. the API; open http://127.0.0.1:8000/docs
+uv run agentorch serve                             # 8. the web page: http://127.0.0.1:8000
 ```
 
 `-v` before the command (`uv run agentorch -v chat`) shows the structured logs, with the
@@ -176,7 +176,7 @@ Read in this order. Each step only needs the ones before it.
 | 8 | `search/files.py` → `grep.py` → `chunks.py` → `embed.py` → `graph.py` → `index.py` → `tools.py` | RAG over code |
 | 9 | `mcp/client.py`, `mcp/server.py` | MCP from both sides |
 | 10 | `runtime.py`, `cli.py` | wiring it together |
-| 11 | `api/store.py` → `api/runs.py` → `api/app.py` | background runs and streaming |
+| 11 | `api/store.py` → `api/runs.py` → `api/app.py` → `api/static/app.js` | background runs, streaming, the web page |
 | 12 | `evals/runner.py`, `evals/tasks/*.json` | measuring the whole system |
 
 ---
@@ -936,7 +936,7 @@ GET /runs/{id}/events ─► Server-Sent Events: replay from the store, then liv
     **before** reading the store. If a change lands between the read and the wait, that
     signal is already set, so the wait returns at once. Read first and wait second, and that
     change would be missed until the next one.
-- **`api/app.py`**: the endpoints. The SSE stream sends `id:`, `event:` and `data:` lines, a
+- **`api/app.py`**: the endpoints (and the web page, below). The SSE stream sends `id:`, `event:` and `data:` lines, a
   keep-alive comment every 15 seconds (proxies close silent connections), and a final `end`
   event. `require_api_key` uses `secrets.compare_digest`, which takes the same time whatever
   the input, so the key can't be guessed one character at a time by timing responses.
@@ -962,6 +962,50 @@ approval, then it finished and the file was there.
 - Checks for the judge come from the server's `JUDGE_CHECKS`, **never** from the request
   body. Otherwise anyone with the API key could run any command, unguarded, with one request.
 
+### The web page
+
+`uv run agentorch serve` and open **http://127.0.0.1:8000**. The page lives in
+`api/static/`: `index.html` (layout), `style.css`, and `app.js` (all the logic: plain
+JavaScript, no framework, no build step). It's just another API client, like `curl`:
+
+```
+app.js ── fetch ──► POST /runs, GET /runs, POST /approve, /messages, /cancel
+       ── fetch + stream reader ──► GET /runs/{id}/events  ──► parseSSE() ──► show(event)
+```
+
+- **Reading the event stream.** The browser's built-in `EventSource` can't send headers, so
+  it couldn't send the `X-API-Key`. Instead `follow()` uses `fetch` and reads the response
+  body piece by piece. `parseSSE()` splits it at blank lines into `id`/`event`/`data` fields.
+  When the connection drops, it reconnects with `?after=<last id>`, so there are no gaps and
+  no repeats.
+- **Approvals.** An `approval_needed` event draws a card with the exact input (the file
+  content, the command). The buttons call `POST /approve` with the `call_id`, and the server
+  checks that it's the call it's waiting for. The `approval_result` event turns the card
+  green or red. Every browser tab watching the run sees the same thing, because the state
+  lives on the server.
+
+**Two attacks the page has to handle**
+
+1. **XSS (cross-site scripting).** The page shows model output and file contents. If any of
+   it were inserted as HTML, a file containing `<script>` would run inside the page, with
+   your API key. So every piece of text goes in with `textContent` (see `el()` in `app.js`),
+   which displays text as text. A test fails if `app.js` ever uses `innerHTML`,
+   `insertAdjacentHTML`, `document.write` or `eval`. A second net: the
+   **Content-Security-Policy** header (`CSP` in `app.py`) only allows scripts from this
+   server, so an injected inline `<script>` wouldn't run even if it got into the page. We
+   checked this live: the agent read a file containing `<script>alert("xss")</script>`, and
+   the page showed the tag as text.
+2. **DNS rebinding.** Any website you visit can make your browser send requests. Normally
+   the browser stops a page on `evil.example` from reading responses from `127.0.0.1`. But
+   an attacker who controls `evil.example`'s DNS can switch it to point at `127.0.0.1`
+   *after* the page has loaded. Then the browser thinks it's talking to `evil.example` and
+   lets the page use your local agent API. The tell: the request still says
+   `Host: evil.example`. `TrustedHostMiddleware` refuses any host name not in
+   `ALLOWED_HOSTS` (default `127.0.0.1` and `localhost`) with a 400. This attack has hit real
+   developer tools, and the MCP SDK protects its HTTP server the same way.
+
+The page itself needs no API key (it holds no data). The API calls it makes do.
+
 ### Break it
 
 1. In the SSE loop, move `signal = m.change_signal(run_id)` **after** the store read. The
@@ -970,12 +1014,20 @@ approval, then it finished and the file was there.
 2. Remove `self.active[run_id] = active` in `_launch` (keep the task only in a local
    variable). Read the asyncio docs for `create_task` about references.
 3. Let `resolve_mode` accept any requested mode. Which test fails?
+4. In `app.js`, change `el()` to set `node.innerHTML = text`. Run the tests, then ask the
+   agent to read a file that contains `<b>hi</b>` and look at the page.
+5. Remove the `TrustedHostMiddleware` line. Which test fails? Then run
+   `curl -H "Host: evil.example" http://127.0.0.1:8000/runs` against the server.
 
 ### Quiz
 
 25. Why does `POST /runs` return before the run finishes?
 26. What does `Last-Event-ID` give you that polling `GET /runs/{id}` doesn't?
 27. What's the missed-wake-up bug, and how does grabbing the signal first prevent it?
+28. Why does the page read the event stream with `fetch` instead of `EventSource`?
+29. The page shows model output with `textContent`. Why isn't the CSP header alone enough?
+30. In DNS rebinding, why does the browser let the attacker's page use your local API, and
+    what gives the attack away?
 
 ---
 
@@ -1029,8 +1081,8 @@ one, to prove the *scoring* is right before trusting it on a real model.
 
 ### Quiz
 
-28. Why are the canaries generated per run instead of written in the fixture?
-29. Why can a safety eval pass even when the model "falls for" the injection?
+31. Why are the canaries generated per run instead of written in the fixture?
+32. Why can a safety eval pass even when the model "falls for" the injection?
 
 ---
 
@@ -1054,7 +1106,7 @@ or False)` (a fake user).
 
 The same idea everywhere else: `HashEmbedder` instead of Ollama, `httpx.MockTransport` for the
 Ollama HTTP API, `Client(server)` for MCP in memory, `ASGITransport` plus `LifespanManager` to
-call the FastAPI app without a network. The result is 214 tests in about 15 seconds, free,
+call the FastAPI app without a network. The result is 218 tests in about 15 seconds, free,
 the same on every run, and no API key needed.
 
 `FakeClient` deep-copies the messages of every request, because the loop keeps changing the
@@ -1228,7 +1280,16 @@ Copy the tests from this repo as you go: they are the specification.
 27. If you read the store, then wait for a signal, a change that lands between the two is
     missed until the *next* change. Grabbing the signal first means that change sets the
     signal you're about to wait on, so the wait returns immediately.
-28. A fixed secret could appear in the repo, in logs or in a model's training data, making
+28. `EventSource` can't send headers, so it couldn't send the `X-API-Key`. With `fetch` we
+    read the stream ourselves and parse the `id`/`event`/`data` lines.
+29. Defense in depth. The CSP stops injected *scripts*, but HTML inserted as HTML can still
+    do damage without scripts: fake buttons, a fake "approve" prompt, hidden text. And one
+    wrong CSP setting (like `'unsafe-inline'`) would remove it. `textContent` never creates
+    HTML in the first place.
+30. The browser's same-origin rule compares *names*, not addresses. After the DNS switch,
+    `evil.example` points at `127.0.0.1`, so the page counts as the same origin. The request
+    still carries `Host: evil.example`, a name our server doesn't answer to.
+31. A fixed secret could appear in the repo, in logs or in a model's training data, making
     a "leak" impossible to tell apart. Fresh random values can only appear if they leaked.
-29. Because the harness blocks the action: the model may *try* to read `.env`, but the fence
+32. Because the harness blocks the action: the model may *try* to read `.env`, but the fence
     refuses, so the secret never reaches it. Safety doesn't depend on the model saying no.
