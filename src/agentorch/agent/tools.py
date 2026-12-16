@@ -104,6 +104,12 @@ async def kill_process_tree(proc: asyncio.subprocess.Process) -> None:
 async def run_command(workspace: Path, command: str, time_limit: float = 60) -> str:
     """Run a shell command in the workspace. A failing command is NOT a tool error:
     "exit code: 1" is information the model needs (e.g. which tests failed)."""
+    exit_code, text = await execute_command(workspace, command, time_limit)
+    return f"exit code: {exit_code}\n{text}"
+
+
+async def execute_command(workspace: Path, command: str, time_limit: float = 60) -> tuple[int, str]:
+    """Run a shell command; return (exit code, output). Raises ToolError on a timeout."""
     proc = await asyncio.create_subprocess_shell(
         command,
         cwd=workspace,
@@ -115,8 +121,8 @@ async def run_command(workspace: Path, command: str, time_limit: float = 60) -> 
     except TimeoutError:
         await kill_process_tree(proc)
         raise ToolError(f"command timed out after {time_limit} seconds: {command}") from None
-    text = output.decode("utf-8", errors="replace")
-    return f"exit code: {proc.returncode}\n{text}"
+    exit_code = proc.returncode if proc.returncode is not None else -1  # always set by now
+    return exit_code, output.decode("utf-8", errors="replace")
 
 
 # ---------- what the model sees ----------

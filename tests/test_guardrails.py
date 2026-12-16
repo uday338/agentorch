@@ -125,6 +125,14 @@ def test_env_style_lines_are_redacted_and_lines_stay_apart():
     assert redacted == "DB_PASSWORD=[REDACTED]\n\nMY_API_KEY=[REDACTED]\nDEBUG=true\n"
 
 
+def test_secrets_in_diffs_and_exports_are_redacted():
+    text = "+API_KEY=abcdefghijklmnop1234\n-OLD_TOKEN=zyxwvutsrqponm\nexport MY_SECRET=aaaabbbbcccc"
+
+    assert redact_secrets(text) == (
+        "+API_KEY=[REDACTED]\n-OLD_TOKEN=[REDACTED]\nexport MY_SECRET=[REDACTED]"
+    )
+
+
 def test_private_keys_are_redacted():
     key = "-----BEGIN RSA PRIVATE KEY-----\nMIIabc\n-----END RSA PRIVATE KEY-----"
 

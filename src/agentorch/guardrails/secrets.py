@@ -21,12 +21,13 @@ SECRET_PATTERNS = [
 ]
 
 # .env-style lines whose NAME says secret and whose VALUE looks like one:
-#   API_KEY=abc123def456ghi     DB_PASSWORD: "hunter2hunter2"
+#   API_KEY=abc123def456ghi     DB_PASSWORD: "hunter2hunter2"     +GITHUB_TOKEN=... (a diff)
 # Uppercase names and long plain values only, so ordinary code such as
 # `token_budget: int = 300_000` or `API_KEY = os.environ["API_KEY"]` is left alone
 # (changing code the model reads would break its edits).
 SECRET_ASSIGNMENT = re.compile(
-    r"(?m)^([ \t]*[A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD)[A-Z0-9_]*[ \t]*[=:][ \t]*)"
+    r"(?m)^([ \t]*(?:[+-][ \t]*)?(?:export[ \t]+)?"  # diff lines (+/-) and `export X=`
+    r"[A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD)[A-Z0-9_]*[ \t]*[=:][ \t]*)"
     r"([\"']?)([A-Za-z0-9_\-./+=]{12,})\2[ \t]*$"
 )
 
