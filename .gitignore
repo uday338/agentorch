@@ -2,5 +2,12 @@
 __pycache__/
 .pytest_cache/
 .ruff_cache/
+
+# secrets: never commit
 .env
+mcp.json
+
+# made by the app
 *.db
+data/
+.agentorch/
