@@ -1,5 +1,9 @@
 # The agentorch guide
 
+**Part 2 of the agentorch book: the code.** New to agents? Read Part 1,
+[Agentic AI from zero](LEARN.md), first: it teaches every idea used here from the beginning,
+and each chapter below starts with a "Learn first" line pointing to the lessons it builds on.
+
 This guide takes the project apart piece by piece, so you can understand every line and then
 build it again yourself. Each chapter follows the same pattern:
 
@@ -64,6 +68,8 @@ uv run pytest tests/test_agent.py -q -k approval    # only tests with "approval"
 
 ## 1. The whole system on one page
 
+> **Learn first:** [Lesson 6](LEARN.md#lesson-6-the-agent-loop), [Lesson 7](LEARN.md#lesson-7-the-harness).
+
 ```
                          YOU
           ┌───────────────┼──────────────────┐
@@ -118,6 +124,8 @@ around the model is the **harness**, and most of this project is harness.
 ---
 
 ## 2. Running it
+
+> **Learn first:** [Lesson 2](LEARN.md#lesson-2-talking-to-a-model-through-an-api).
 
 ### Setup
 
@@ -183,6 +191,8 @@ Read in this order. Each step only needs the ones before it.
 
 ## 4. Core: settings, logs, context
 
+> **Learn first:** [Lesson 2](LEARN.md#lesson-2-talking-to-a-model-through-an-api), [Lesson 19](LEARN.md#lesson-19-the-python-you-need-for-this-codebase).
+
 ### The problem
 
 Every part needs configuration (which model, which folder, which limits) and every part needs
@@ -236,6 +246,8 @@ Ctx(request_id, log, run_id) ──► passed into run_agent ──► ctx.log.i
 ---
 
 ## 5. The agent loop
+
+> **Learn first:** [Lesson 5](LEARN.md#lesson-5-tool-use-how-a-text-model-takes-actions), [Lesson 6](LEARN.md#lesson-6-the-agent-loop).
 
 ### The problem
 
@@ -377,6 +389,8 @@ guardrail, steering and context sections.
 
 ## 6. Tools and the registry
 
+> **Learn first:** [Lesson 5](LEARN.md#lesson-5-tool-use-how-a-text-model-takes-actions), [Lesson 8](LEARN.md#lesson-8-designing-tools-a-model-can-use-well).
+
 ### The problem
 
 The model needs to know what tools exist and how to call them. Your code needs to run them
@@ -453,6 +467,8 @@ output is cut).
 ---
 
 ## 7. Guardrails
+
+> **Learn first:** [Lesson 4](LEARN.md#lesson-4-prompts-and-what-they-cant-do), [Lesson 9](LEARN.md#lesson-9-safety-and-guardrails).
 
 ### The problem
 
@@ -553,6 +569,8 @@ spec of the policy. Then `test_agent.py -k "blocked or approval or deny or auto 
 
 ## 8. Context management, usage and cost
 
+> **Learn first:** [Lesson 3](LEARN.md#lesson-3-the-context-window), [Lesson 10](LEARN.md#lesson-10-context-engineering), [Lesson 11](LEARN.md#lesson-11-limits-budgets-and-cost).
+
 ### The problem
 
 A model has a context window, a maximum amount of text it can read in one call. An agent's
@@ -607,6 +625,8 @@ every response ──► Usage.add(): input, output, cache read/write tokens →
 ---
 
 ## 9. The judge
+
+> **Learn first:** [Lesson 12](LEARN.md#lesson-12-checking-the-work-judges).
 
 ### The problem
 
@@ -674,6 +694,8 @@ back, the model *described* the fix instead of making it, the check failed again
 ---
 
 ## 10. Code search: grep, embeddings, the code graph
+
+> **Learn first:** [Lesson 13](LEARN.md#lesson-13-rag-from-zero-retrieval-embeddings-chunks), [Lesson 14](LEARN.md#lesson-14-graph-rag-and-the-code-graph).
 
 ### The problem
 
@@ -775,6 +797,8 @@ runner.
 
 ## 11. MCP: client and server
 
+> **Learn first:** [Lesson 15](LEARN.md#lesson-15-mcp-a-standard-plug-for-tools).
+
 ### The problem
 
 Every app that wants to give an agent tools (GitHub, a database, your own code search) would
@@ -872,6 +896,8 @@ streams): the same protocol messages as stdio, without a subprocess.
 
 ## 12. Wiring and the CLI
 
+> **Learn first:** [Lesson 7](LEARN.md#lesson-7-the-harness).
+
 ### The code
 
 - **`runtime.py`** turns `Settings` into real objects, the same way for the CLI and the API:
@@ -895,6 +921,8 @@ streams): the same protocol messages as stdio, without a subprocess.
 ---
 
 ## 13. The web API
+
+> **Learn first:** [Lesson 18](LEARN.md#lesson-18-running-an-agent-as-a-service).
 
 ### The problem
 
@@ -1033,6 +1061,8 @@ The page itself needs no API key (it holds no data). The API calls it makes do.
 
 ## 14. Evals
 
+> **Learn first:** [Lesson 16](LEARN.md#lesson-16-evals-measuring-an-agent).
+
 ### The problem
 
 Unit tests use a fake model: they prove **our code** does what we intended. They can't tell
@@ -1088,6 +1118,8 @@ one, to prove the *scoring* is right before trusting it on a real model.
 
 ## 15. Testing without a model
 
+> **Learn first:** [Lesson 17](LEARN.md#lesson-17-testing-agent-code-without-a-model).
+
 ### The idea
 
 `tests/fakes.py`'s `FakeClient` pretends to be `AsyncAnthropic`: `client.messages.create(...)`
@@ -1116,6 +1148,8 @@ conversation.
 ---
 
 ## 16. Claude, Ollama and OpenAI: what changes
+
+> **Learn first:** [Lesson 2](LEARN.md#lesson-2-talking-to-a-model-through-an-api).
 
 ### Claude vs Ollama (both through the Anthropic SDK)
 
@@ -1177,6 +1211,8 @@ What this shows:
 ---
 
 ## 18. From learning project to production
+
+> **Learn first:** [Lesson 9](LEARN.md#lesson-9-safety-and-guardrails), [Lesson 18](LEARN.md#lesson-18-running-an-agent-as-a-service), [Lesson 20](LEARN.md#lesson-20-where-to-go-next).
 
 What a company system adds, and where it would plug in here:
 

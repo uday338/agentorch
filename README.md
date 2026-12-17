@@ -33,7 +33,7 @@ lines in `.env`.
 You need [uv](https://docs.astral.sh/uv/) and [Ollama](https://ollama.com).
 
 ```bash
-git clone https://github.com/<you>/agentorch && cd agentorch
+git clone https://github.com/uday338/agentorch && cd agentorch
 uv sync
 ollama pull qwen2.5:3b          # the model (or qwen3.5:4b: slower, better at coding)
 ollama pull nomic-embed-text    # embeddings for code search
@@ -88,9 +88,18 @@ ANTHROPIC_BASE_URL=
 
 ## Learn from it
 
-[docs/GUIDE.md](docs/GUIDE.md) walks through every part: a mental map, the code, why it is
-built that way, tests to read, things to break, and quiz questions. It's written for
-reverse-engineering the project and rebuilding it yourself.
+The book has two parts:
+
+1. [docs/LEARN.md](docs/LEARN.md), **Agentic AI from zero**: 20 lessons for someone with no
+   AI experience. Models, tokens and APIs, tool use, the agent loop, the harness, guardrails
+   and prompt injection, context engineering, cost, judges, RAG and embeddings, the code graph,
+   MCP, evals, and running agents as a service, plus a Python primer and a glossary.
+2. [docs/GUIDE.md](docs/GUIDE.md), **the code**: every part with a mental map, the code, why
+   it's built that way, tests to read, things to break, and quiz questions. It's written for
+   reverse-engineering the project and rebuilding it yourself.
+
+`uv run --with markdown python scripts/make_pdf.py` builds both into one PDF,
+`docs/agentorch-book.pdf` (it uses Microsoft Edge or Chrome to print).
 
 ## Status
 

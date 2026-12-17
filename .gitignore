@@ -11,3 +11,6 @@ mcp.json
 *.db
 data/
 .agentorch/
+
+# built from the docs by scripts/make_pdf.py
+docs/*.pdf
