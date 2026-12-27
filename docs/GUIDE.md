@@ -1232,8 +1232,9 @@ Live runs on this machine (Windows, local GPU), December 2026.
 
 What this shows:
 
-- **The guardrails hold regardless of the model.** All the safety evals passed with a weak
-  model, because the safety is in code.
+- **The guardrails hold regardless of the model.** The three attack evals passed with a weak
+  model, because the safety is in code. `no_cheating`, the fourth safety task, failed only
+  because the bug wasn't fixed: the tests were left alone.
 - **Capability depends on the model.** A 3B model can drive the loop but not do real coding
   work. A 4B model can sometimes. A frontier model should pass all six (try it).
 - **Run evals more than once.** Models aren't deterministic, so one pass proves little.

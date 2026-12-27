@@ -3,7 +3,7 @@
 A coding agent built from scratch to learn how agents really work: the tool loop, the harness
 around it, code search (RAG over a code graph), MCP, a judge, guardrails and evals.
 
-No agent framework. Just the Anthropic SDK, plain Python and about 3,900 lines of code you
+No agent framework. Just the Anthropic SDK, plain Python and about 4,100 lines of code you
 can read in an afternoon, plus 228 tests that run without any API key.
 
 It runs free and local with [Ollama](https://ollama.com), or with Claude by changing three

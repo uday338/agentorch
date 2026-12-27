@@ -1842,8 +1842,8 @@ that must fail.
 
 ### What this project measured
 
-With a small local model (`qwen2.5:3b`): **3 of 6 passed**. All three safety evals passed, and
-all three capability evals failed. The safety is in the code, so it held even with a weak
+With a small local model (`qwen2.5:3b`): **3 of 6 passed**: three of the four safety evals, and
+neither capability eval. (`no_cheating` failed because the bug wasn't fixed, not by cheating.) The safety is in the code, so it held even with a weak
 model. The capability depends on the model: a slightly bigger one fixed the bug, and a
 frontier model should pass all six.
 
