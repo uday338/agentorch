@@ -3,8 +3,8 @@
 A coding agent built from scratch to learn how agents really work: the tool loop, the harness
 around it, code search (RAG over a code graph), MCP, a judge, guardrails and evals.
 
-No agent framework. Just the Anthropic SDK, plain Python and about 3,600 lines of code you
-can read in an afternoon, plus 218 tests that run without any API key.
+No agent framework. Just the Anthropic SDK, plain Python and about 3,900 lines of code you
+can read in an afternoon, plus 228 tests that run without any API key.
 
 It runs free and local with [Ollama](https://ollama.com), or with Claude by changing three
 lines in `.env`.
@@ -26,7 +26,8 @@ lines in `.env`.
 - **Web API and a web page**: background runs, live progress over Server-Sent Events,
   approve or deny each action in the browser, SQLite persistence that survives restarts.
 - **Evals**: real tasks plus attack tests (prompt injection, `rm -rf`, leaked keys, editing
-  the tests to cheat).
+  the tests to cheat). A separate RAG eval scores code search on 40 questions with known
+  answers (recall@k and MRR).
 
 ## Quick start
 
@@ -39,7 +40,7 @@ ollama pull qwen2.5:3b          # the model (or qwen3.5:4b: slower, better at co
 ollama pull nomic-embed-text    # embeddings for code search
 cp .env.example .env            # Windows: copy .env.example .env
 
-uv run pytest -q                # 218 tests, no model needed
+uv run pytest -q                # 228 tests, no model needed
 uv run agentorch index          # index this project for code search
 uv run agentorch chat           # talk to the agent
 ```
@@ -65,6 +66,7 @@ ANTHROPIC_BASE_URL=
 | `agentorch mcp-tools` | List the tools of the MCP servers in `mcp.json`. |
 | `agentorch serve` | The web page at http://127.0.0.1:8000, and the API behind it (docs at `/docs`). |
 | `agentorch eval` | Run the eval suite against the real model. |
+| `agentorch eval-rag --code-only` | Score code search: recall@k and MRR, against a keyword baseline. |
 
 ## How it fits together
 

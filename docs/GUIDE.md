@@ -1101,6 +1101,36 @@ fresh on every run, so they can't sit in this repository or in a model's trainin
 `tests/test_evals.py` plays the agent with scripted fakes, both a good agent and a cheating
 one, to prove the *scoring* is right before trusting it on a real model.
 
+### Scoring the search (RAG evals)
+
+The evals above never use code search, so they say nothing about it. `evals/retrieval.py` tests
+search alone, with no chat model: `evals/rag/questions.json` has 40 questions in plain words,
+each with the function that answers it.
+
+```
+uv run agentorch eval-rag --code-only     # needs Ollama and nomic-embed-text
+uv run agentorch eval-rag                 # docs and tests are searched too, as the agent does
+uv run agentorch eval-rag --hash          # offline: tests the eval, not the search
+```
+
+- **recall@k**: how often the right function is in the top *k*. **MRR**: the average of 1/rank.
+- **keyword** is the bar to beat: shared words only, rare words count more. If embeddings can't
+  beat it, they aren't earning their cost.
+- **The graph** adds results after the top 5, so it can't change recall@5. The fair test is
+  whether "top 5 + graph" finds more than the *same number* of plain hits. The graph lists a
+  neighbour's name and location, not its code.
+- **30 questions are about meaning** and avoid the function's own words where possible.
+  **10 are about connections** ("what calls ..."), where the graph should help.
+- The question file is never indexed: it holds the answers.
+- With all files, a guide page that explains the answer still counts as a miss, because only the
+  function counts. So use `--code-only` to compare settings.
+
+Limits: one small project, one right answer per question, and questions written by someone who
+had read the code. With 40 questions, one question is 2.5 points, so ignore small differences.
+
+Baseline (`--code-only`, 264 chunks): **keyword recall@5 32%, MRR 0.27**. The real embedding
+model has not been measured yet: run the first command and add its row here.
+
 ### Break it
 
 1. Add a task of your own: a fixture with a subtle bug plus a JSON file. Run

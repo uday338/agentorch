@@ -9,6 +9,7 @@ agentorch mcp-server [--root path] [--http 8765]                    serve code s
 agentorch mcp-tools                                                 list tools from mcp.json
 agentorch serve [--port 8000]                                       the web API
 agentorch eval                                                      run the eval suite
+agentorch eval-rag [--hash] [--code-only]                           score code search
 """
 
 import argparse
@@ -240,6 +241,20 @@ async def cmd_eval(settings: Settings, args: argparse.Namespace) -> int:
     return 0 if report.all_passed else 1
 
 
+async def cmd_eval_rag(settings: Settings, args: argparse.Namespace) -> int:
+    from agentorch.evals.retrieval import QuestionError, run_retrieval_eval
+
+    root = await asyncio.to_thread(Path(args.root or settings.workspace).resolve)
+    embedder = HashEmbedder() if args.hash else embedder_for(None, settings)
+    try:
+        await run_retrieval_eval(
+            root, embedder, questions_path=Path(args.questions), code_only=args.code_only
+        )
+    except QuestionError as e:
+        raise SetupError(str(e)) from None
+    return 0
+
+
 # ---------- argument parsing ----------
 
 
@@ -288,6 +303,14 @@ def build_parser() -> argparse.ArgumentParser:
     evals = sub.add_parser("eval", help="run the eval suite")
     evals.add_argument("--tasks", default=str(Path(__file__).parent / "evals" / "tasks"))
     evals.add_argument("--only", help="run only tasks whose name contains this")
+
+    rag = sub.add_parser("eval-rag", help="score code search on questions with known answers")
+    rag.add_argument("--root", help="the project to search (default: the workspace)")
+    rag.add_argument(
+        "--questions", default=str(Path(__file__).parent / "evals" / "rag" / "questions.json")
+    )
+    rag.add_argument("--hash", action="store_true", help="no embedding model (offline)")
+    rag.add_argument("--code-only", action="store_true", help="only .py files, without tests")
     return parser
 
 
@@ -300,6 +323,7 @@ COMMANDS = {
     "mcp-server": cmd_mcp_server,
     "mcp-tools": cmd_mcp_tools,
     "eval": cmd_eval,
+    "eval-rag": cmd_eval_rag,
 }
 
 

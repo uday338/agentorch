@@ -1518,7 +1518,9 @@ them. This is sometimes called **hybrid search**.
 - Chunks are cut badly, so no single chunk holds the answer.
 
 To measure retrieval, make a small list of questions where you know which chunk is right, and
-check how often it appears in the top *k* results (called **recall@k**).
+check how often it appears in the top *k* results (called **recall@k**). **MRR** (mean reciprocal
+rank) also rewards being near the top: first place scores 1, second 1/2, third 1/3. This project
+does both: `uv run agentorch eval-rag --code-only` (Part 2, chapter 14).
 
 ### In agentorch
 

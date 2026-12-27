@@ -65,11 +65,13 @@ class CodeIndex:
         root: Path,
         embedder: Embedder,
         progress: Callable[[str], None] | None = None,
+        include: Callable[[str], bool] | None = None,  # which relative paths; None = all
     ) -> "CodeIndex":
         say = progress or (lambda message: None)
 
         def read_all() -> dict[str, str]:
-            return {p.relative_to(root).as_posix(): read_source(p) for p in iter_source_files(root)}
+            files = {p.relative_to(root).as_posix(): p for p in iter_source_files(root)}
+            return {rel: read_source(p) for rel, p in files.items() if not include or include(rel)}
 
         sources = await asyncio.to_thread(read_all)  # file reading is blocking: off the loop
         chunks = [chunk for path, text in sources.items() for chunk in chunk_file(path, text)]
