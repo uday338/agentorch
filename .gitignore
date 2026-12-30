@@ -9,7 +9,7 @@ mcp.json
 
 # made by the app
 *.db
-data/
+/data/
 .agentorch/
 
 # built from the docs by scripts/make_pdf.py

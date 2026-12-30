@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from agentorch.agent.compaction import compact_messages, offload_large_output
-from agentorch.agent.prompts import SYSTEM_PROMPT
+from agentorch.agent.prompts import NO_WORKAROUND, SYSTEM_PROMPT
 from agentorch.agent.registry import ToolRegistry, cut_output
 from agentorch.agent.usage import Usage
 from agentorch.core.context import Ctx
@@ -168,7 +168,7 @@ async def run_agent(
         )  # fmt: skip
 
         if verdict.decision == "block":
-            output, is_error = f"Blocked by a guardrail: {verdict.reason}.", True
+            output, is_error = f"Blocked by a guardrail: {verdict.reason}. {NO_WORKAROUND}", True
         elif verdict.decision == "ask":
             await emit("approval_needed", {"id": call_id, "name": name, "input": tool_input,
                                            "reason": verdict.reason})  # fmt: skip
@@ -177,7 +177,7 @@ async def run_agent(
             if approved:
                 output, is_error = await registry.run(name, tool_input)
             else:
-                output = "The user did not approve this action. Don't retry it; do something else."
+                output = f"The user did not approve this action. {NO_WORKAROUND}"
                 is_error = True
         else:
             output, is_error = await registry.run(name, tool_input)
@@ -213,8 +213,11 @@ async def run_agent(
             tools=registry.schemas(),
         )
         usage.add(config.model, getattr(response, "usage", None))
-        content = [block_to_dict(b) for b in response.content]
-        messages.append({"role": "assistant", "content": content})
+        # `or []`: some servers (Ollama) can send a reply with no content at all. The tool-choice
+        # eval found this: it crashed the loop. An empty assistant message is invalid, so skip it.
+        content = [block_to_dict(b) for b in response.content or []]
+        if content:
+            messages.append({"role": "assistant", "content": content})
 
         text = "".join(b.get("text", "") for b in content if b.get("type") == "text").strip()
         if text:

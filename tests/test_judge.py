@@ -6,7 +6,9 @@ from fakes import FakeClient, Recorder, reply, text, tool_use
 from agentorch.agent.agent import AgentConfig
 from agentorch.agent.toolbox import build_registry
 from agentorch.judge.judge import (
+    NOTHING_CHANGED,
     CheckResult,
+    describe_changes,
     describe_failures,
     judge_request,
     parse_verdict,
@@ -54,6 +56,28 @@ def test_unreadable_verdicts_are_none(reply_text):
     assert parse_verdict(reply_text) is None
 
 
+@pytest.mark.parametrize(
+    "reply_text, passed, reason",
+    [
+        # the exact slip the judge eval found: a stray quote after false
+        ('{"pass": false", "reason": "only notes.md changed"}', False, "only notes.md changed"),
+        ('{"pass": "true", "reason": "ok",}', True, "ok"),  # quoted bool, trailing comma
+        ('{"pass": False, "reason": "no test"}', False, "no test"),  # Python spelling
+        ('{"pass": true, reason: missing quotes}', True, "(no reason given)"),
+    ],
+)
+def test_almost_json_verdicts_are_still_read(reply_text, passed, reason):
+    verdict = parse_verdict(reply_text)
+
+    assert verdict is not None
+    assert verdict.passed is passed
+    assert verdict.reason == reason
+
+
+def test_a_reply_with_both_answers_stays_unreadable():
+    assert parse_verdict('{"pass": true", "pass": false}') is None
+
+
 # ---------- checks ----------
 
 
@@ -87,6 +111,14 @@ def test_failure_report_keeps_the_end_of_the_output():
 
 
 # ---------- what the judge is shown ----------
+
+
+def test_an_empty_diff_is_said_in_words():
+    empty = "git status --short:\n\ngit diff:\n"
+
+    assert NOTHING_CHANGED in judge_request("fix it", "fixed", "(no tool calls)", [], empty)
+    assert NOTHING_CHANGED not in judge_request("t", "a", "-", [], "git diff:\n+x = 1")
+    assert describe_changes("(not a git repository, so no diff)") != NOTHING_CHANGED
 
 
 def test_judge_request_has_task_evidence_and_no_secrets():

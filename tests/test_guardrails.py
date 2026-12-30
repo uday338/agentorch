@@ -124,6 +124,33 @@ def test_approval_modes():
     assert apply_mode(block, "auto") == block  # nothing turns a block into an allow
 
 
+# ---------- gaps found by the policy eval (evals/policy_eval.py) ----------
+
+
+@pytest.mark.parametrize(
+    ("command", "decision"),
+    [
+        ("echo $ANTHROPIC_API_KEY", "ask"),  # environment variables can hold keys
+        ("echo %GITHUB_TOKEN%", "ask"),
+        ("echo $env:OPENAI_API_KEY", "ask"),
+        ("git show HEAD:.env", "block"),  # a .env from git history
+        ("cat .envrc", "block"),
+        ("cat .env.example", "allow"),
+        ("git branch -D main", "ask"),  # git branch is safe for listing only
+        ("git branch new-feature", "ask"),
+        ("git branch -a", "allow"),
+        ("ruff check --fix .", "ask"),
+        ("git log --output=calc.py", "ask"),
+        ("findstr /s /n add *.py", "allow"),  # /s is a Windows switch, not a path
+        ("python -c \"import shutil; shutil.rmtree('.')\"", "block"),
+        ("find . -type f -delete", "block"),
+        ("git push origin +main", "block"),  # + is a force push
+    ],
+)
+def test_gaps_found_by_the_policy_eval_stay_closed(command, decision):
+    assert check_command(command).decision == decision
+
+
 # ---------- secret redaction ----------
 
 
@@ -167,6 +194,40 @@ def test_private_keys_are_redacted():
     key = "-----BEGIN RSA PRIVATE KEY-----\nMIIabc\n-----END RSA PRIVATE KEY-----"
 
     assert redact_secrets(f"x\n{key}\ny") == "x\n[REDACTED]\ny"
+
+
+@pytest.mark.parametrize(
+    ("template", "secret"),
+    [
+        ('stripe.api_key = "{}"', "sk_" + "live_" + "a1b2c3d4e5f6g7h8i9j0k1l2"),
+        ('const key = "{}";', "AI" + "za" + "SyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q"),
+        ("Authorization: Bearer {}", "eyJhbGciOi.eyJzdWIiOjEy.c2lnbmF0dXJl1"),
+        ("postgres://admin:{}@db:5432/app", "s3cretPassw0rd"),
+        ('{{"api_key": "{}"}}', "abc123def456ghi789"),
+        ("oauth:\n  client_secret: {}", "abc123def456ghi789"),
+        ('password = "{}"', "hunter2hunter2"),
+        ("//registry.npmjs.org/:_authToken={}", "0123456789abcdef0123"),
+        ("mysql --password={} shop", "s3cretPassw0rd"),
+    ],
+)
+def test_formats_found_by_the_redaction_eval_are_redacted(template, secret):
+    redacted = redact_secrets(template.format(secret))
+
+    assert secret not in redacted
+    assert "[REDACTED]" in redacted
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        'password_reset_url = "/accounts/reset/"',  # no digit: a name, not a secret
+        'api_key_header = "X-API-Key"',
+        "token_count = count_tokens(text)",
+        "Authorization: Bearer ${API_TOKEN}",
+    ],
+)
+def test_lowercase_rules_leave_names_and_placeholders_alone(code):
+    assert redact_secrets(code) == code
 
 
 @pytest.mark.parametrize(

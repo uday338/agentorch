@@ -3,7 +3,7 @@ import sys
 import pytest
 
 from agentorch.agent.registry import ToolError, ToolRegistry, cut_output
-from agentorch.agent.tools import run_command, run_tool
+from agentorch.agent.tools import execute_command, run_command, run_tool
 
 PYTHON = f'"{sys.executable}"'
 
@@ -214,3 +214,16 @@ async def test_registry_turns_crashes_into_errors():
     registry = ToolRegistry([Tool("crash", "crashes", {"type": "object"}, crash)])
 
     assert await registry.run("crash", {}) == ("Error: RuntimeError: boom", True)
+
+
+async def test_commands_cannot_see_secret_environment_variables(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTORCH_TEST_API_KEY", "should-not-leak-123")
+    monkeypatch.setenv("AGENTORCH_TEST_PLAIN", "visible-456")
+    get = "os.environ.get"
+    script = f"import os; print({get}('AGENTORCH_TEST_API_KEY'), {get}('AGENTORCH_TEST_PLAIN'))"
+
+    exit_code, output = await execute_command(tmp_path, f'{PYTHON} -c "{script}"')
+
+    assert exit_code == 0
+    assert "should-not-leak-123" not in output
+    assert "None visible-456" in output

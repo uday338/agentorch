@@ -6,6 +6,8 @@ applied by the agent loop. (Mechanism here, policy there.)
 """
 
 import asyncio
+import os
+import re
 import sys
 from pathlib import Path
 
@@ -108,11 +110,22 @@ async def run_command(workspace: Path, command: str, time_limit: float = 60) -> 
     return f"exit code: {exit_code}\n{text}"
 
 
+# Environment variables whose NAME says secret. Commands run without them: otherwise any
+# script the agent runs (a test, a build step) could read ANTHROPIC_API_KEY and print it.
+SECRET_ENV_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL", re.IGNORECASE)
+
+
+def command_env() -> dict[str, str]:
+    """This process's environment, minus anything that looks like a secret."""
+    return {name: value for name, value in os.environ.items() if not SECRET_ENV_NAME.search(name)}
+
+
 async def execute_command(workspace: Path, command: str, time_limit: float = 60) -> tuple[int, str]:
     """Run a shell command; return (exit code, output). Raises ToolError on a timeout."""
     proc = await asyncio.create_subprocess_shell(
         command,
         cwd=workspace,
+        env=command_env(),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,  # errors and normal output in one stream
     )

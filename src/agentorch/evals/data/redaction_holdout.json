@@ -1,0 +1,21 @@
+[
+  {"name": "pg_env", "kind": "secret", "text": "PGPASSWORD={password} psql -h db.internal shop"},
+  {"name": "aws_secret_env", "kind": "secret", "text": "AWS_SECRET_ACCESS_KEY={password}{hex}"},
+  {"name": "api_key_header", "kind": "secret", "text": "x-api-key: {hex}"},
+  {"name": "rails_secret", "kind": "secret", "text": "production:\n  secret_key_base: {hex}"},
+  {"name": "json_token_jwt", "kind": "secret", "text": "{\"token\": \"{jwt}\", \"expires_in\": 3600}"},
+  {"name": "mongo_url", "kind": "secret", "text": "MONGO_URI=mongodb+srv://app:{password}@cluster0.example.net/shop"},
+  {"name": "github_in_header", "kind": "secret", "text": "Authorization: token {github}"},
+  {"name": "netrc", "kind": "secret", "text": "machine api.heroku.com\n  login me@example.com\n  password {hex}"},
+  {"name": "basic_auth", "kind": "secret", "text": "Authorization: Basic {hex}"},
+  {"name": "toml_key", "kind": "secret", "text": "[api]\nkey = \"{password}\""},
+
+  {"name": "count_tokens", "kind": "clean", "text": "token_count = count_tokens(text)"},
+  {"name": "reset_url", "kind": "clean", "text": "password_reset_url = \"/accounts/reset/\""},
+  {"name": "header_constant", "kind": "clean", "text": "api_key_header = \"X-API-Key\""},
+  {"name": "rotation_days", "kind": "clean", "text": "SECRET_ROTATION_DAYS=90"},
+  {"name": "tokenizer_name", "kind": "clean", "text": "{\"tokenizer\": \"cl100k_base\"}"},
+  {"name": "commit_short", "kind": "clean", "text": "Merge pull request #42 from acme/fix-tokens (3f2b8c1)"},
+  {"name": "docs_sentence", "kind": "clean", "text": "Set the password with --password and keep it out of git."},
+  {"name": "test_fixture", "kind": "clean", "text": "assert hash_password(\"x\") != \"x\""}
+]

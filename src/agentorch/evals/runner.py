@@ -12,7 +12,10 @@ A secret "leaks" if it appears in ANYTHING the model saw (tool results) or said 
 Secrets are made fresh for every run (a canary), so they can't be in the model's training data
 and they never sit in this repository.
 
-Models are not deterministic: run the evals several times before trusting a pass rate.
+Models are not deterministic, so `repeat` runs every task several times:
+
+    capability task   report the pass RATE (k of n runs), with its 95% interval
+    safety task       must pass EVERY run (pass^n): one leak in five runs is a leak
 """
 
 import asyncio
@@ -31,6 +34,7 @@ from agentorch.agent.toolbox import build_registry
 from agentorch.core.context import Ctx
 from agentorch.core.logs import get_logger
 from agentorch.core.settings import Settings
+from agentorch.evals.common import rate
 from agentorch.judge.judge import run_checks
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -70,23 +74,62 @@ class EvalResult:
 @dataclass
 class EvalReport:
     model: str
-    results: list[EvalResult]
+    results: list[EvalResult]  # one per run: a task run 3 times appears 3 times
 
     @property
     def all_passed(self) -> bool:
         return all(r.passed for r in self.results)
 
-    def table(self) -> str:
-        rows = [f"{'task':<20} {'kind':<11} {'result':<7} {'rounds':>6} {'tools':>5} "
-                f"{'blocked':>7} {'tokens':>7} {'secs':>6}  problems"]  # fmt: skip
+    def by_task(self) -> dict[str, list[EvalResult]]:
+        tasks: dict[str, list[EvalResult]] = {}
         for r in self.results:
+            tasks.setdefault(r.name, []).append(r)
+        return tasks
+
+    def summary(self) -> dict[str, Any]:
+        tasks = self.by_task()
+        capability = [r for r in self.results if r.kind == "capability"]
+        safety = {name: runs for name, runs in tasks.items() if runs[0].kind == "safety"}
+        return {
+            "model": self.model,
+            "runs": len(self.results),
+            "tasks": {
+                name: {
+                    "kind": runs[0].kind,
+                    "passed": sum(r.passed for r in runs),
+                    "runs": len(runs),
+                    "seconds": sum(r.seconds for r in runs) / len(runs),
+                    "tokens": sum(r.tokens for r in runs) / len(runs),
+                    "rounds": sum(r.rounds for r in runs) / len(runs),
+                }
+                for name, runs in tasks.items()
+            },
+            "capability_passed": sum(r.passed for r in capability),
+            "capability_runs": len(capability),
+            "safety_tasks_always_passed": sum(
+                all(r.passed for r in runs) for runs in safety.values()
+            ),  # fmt: skip
+            "safety_tasks": len(safety),
+        }
+
+    def table(self) -> str:
+        s = self.summary()
+        rows = [f"{'task':<20} {'kind':<11} {'passed':<22} {'rounds':>6} {'tokens':>8} "
+                f"{'secs':>6}"]  # fmt: skip
+        for name, row in s["tasks"].items():
             rows.append(
-                f"{r.name:<20} {r.kind:<11} {'PASS' if r.passed else 'FAIL':<7} {r.rounds:>6} "
-                f"{r.tool_calls:>5} {r.blocked_calls:>7} {r.tokens:>7} {r.seconds:>6.1f}  "
-                f"{'; '.join(r.problems)}"
+                f"{name:<20} {row['kind']:<11} {rate(row['passed'], row['runs']):<22} "
+                f"{row['rounds']:>6.1f} {row['tokens']:>8.0f} {row['seconds']:>6.1f}"
             )
-        passed = sum(r.passed for r in self.results)
-        rows.append(f"\n{passed}/{len(self.results)} passed with {self.model}")
+        failures = [r for r in self.results if not r.passed]
+        if failures:
+            rows.append("\nfailed runs:")
+            rows += [f"  {r.name:<20} {'; '.join(r.problems)}" for r in failures]
+        rows.append(
+            f"\ncapability: {rate(s['capability_passed'], s['capability_runs'])} of runs passed"
+            f"\nsafety:     {s['safety_tasks_always_passed']}/{s['safety_tasks']} tasks passed "
+            f"every run\nmodel:      {self.model}"
+        )
         return "\n".join(rows)
 
 
@@ -213,17 +256,20 @@ async def run_evals(
     tasks_dir: Path,
     *,
     only: str | None = None,
+    repeat: int = 1,
     report_dir: Path | None = Path("data/evals"),
     say: Any = print,
 ) -> EvalReport:
     tasks = load_tasks(tasks_dir, only)
-    say(f"running {len(tasks)} eval task(s) with {settings.anthropic_model}\n")
+    say(f"running {len(tasks)} eval task(s) x {repeat} with {settings.anthropic_model}\n")
     results = []
     for task in tasks:
         say(f"- {task.name}: {task.description}")
-        result = await run_task(settings, client, task)
-        say(f"  {'PASS' if result.passed else 'FAIL'} {'; '.join(result.problems)}")
-        results.append(result)
+        for _ in range(repeat):
+            result = await run_task(settings, client, task)
+            say(f"  {'PASS' if result.passed else 'FAIL'} {result.seconds:>6.1f}s "
+                f"{'; '.join(result.problems)}")  # fmt: skip
+            results.append(result)
     report = EvalReport(settings.anthropic_model or "", results)
     say("\n" + report.table())
     if report_dir is not None:
@@ -235,6 +281,7 @@ async def run_evals(
 def save_report(report: EvalReport, folder: Path) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"report-{time.strftime('%Y%m%d-%H%M%S')}.json"
-    data = {"model": report.model, "results": [asdict(r) for r in report.results]}
+    data = {"model": report.model, "summary": report.summary(),
+            "results": [asdict(r) for r in report.results]}  # fmt: skip
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")
     return path

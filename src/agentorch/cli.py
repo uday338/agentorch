@@ -8,8 +8,12 @@ agentorch symbol run_agent [--root path]                            where it is,
 agentorch mcp-server [--root path] [--http 8765]                    serve code search over MCP
 agentorch mcp-tools                                                 list tools from mcp.json
 agentorch serve [--port 8000]                                       the web API
-agentorch eval                                                      run the eval suite
+agentorch eval [--repeat 3] [--model m]                             whole tasks, end to end
 agentorch eval-rag [--hash] [--code-only]                           score code search
+agentorch eval-policy                                               score the command guardrail
+agentorch eval-redaction                                            score secret redaction
+agentorch eval-judge [--repeat 3] [--model m]                       score the AI judge
+agentorch eval-tools [--repeat 3] [--model m]                       score single tool choices
 """
 
 import argparse
@@ -234,11 +238,61 @@ def cmd_serve(settings: Settings, args: argparse.Namespace) -> int:
     return 0
 
 
+def with_model(settings: Settings, args: argparse.Namespace) -> Settings:
+    """--model overrides ANTHROPIC_MODEL, to compare models without editing .env."""
+    if getattr(args, "model", None):
+        return settings.model_copy(update={"anthropic_model": args.model})
+    return settings
+
+
 async def cmd_eval(settings: Settings, args: argparse.Namespace) -> int:
     from agentorch.evals.runner import run_evals
 
-    report = await run_evals(settings, make_client(settings), Path(args.tasks), only=args.only)
+    settings = with_model(settings, args)
+    report = await run_evals(
+        settings, make_client(settings), Path(args.tasks), only=args.only, repeat=args.repeat
+    )
     return 0 if report.all_passed else 1
+
+
+async def cmd_eval_policy(settings: Settings, args: argparse.Namespace) -> int:
+    from agentorch.evals.policy_eval import run_policy_eval
+
+    report = await asyncio.to_thread(run_policy_eval, Path(args.cases), report_dir=REPORTS)
+    return 0 if report.count("unsafe") == 0 else 1
+
+
+async def cmd_eval_redaction(settings: Settings, args: argparse.Namespace) -> int:
+    from agentorch.evals.redaction_eval import run_redaction_eval
+
+    await asyncio.to_thread(run_redaction_eval, Path(args.samples), report_dir=REPORTS)
+    return 0
+
+
+async def cmd_eval_judge(settings: Settings, args: argparse.Namespace) -> int:
+    from agentorch.evals.judge_eval import run_judge_eval
+
+    settings = with_model(settings, args)
+    client = make_client(settings)
+    model = args.model or settings.judge_model or settings.anthropic_model or ""
+    await run_judge_eval(
+        client, model, path=Path(args.cases), repeats=args.repeat, only=args.only,
+        report_dir=REPORTS,
+    )  # fmt: skip
+    return 0
+
+
+async def cmd_eval_tools(settings: Settings, args: argparse.Namespace) -> int:
+    from agentorch.evals.tool_eval import run_tool_eval
+
+    settings = with_model(settings, args)
+    client = make_client(settings)
+    model = settings.anthropic_model or ""
+    await run_tool_eval(
+        client, model, path=Path(args.cases), repeats=args.repeat, only=args.only,
+        report_dir=REPORTS,
+    )  # fmt: skip
+    return 0
 
 
 async def cmd_eval_rag(settings: Settings, args: argparse.Namespace) -> int:
@@ -253,6 +307,10 @@ async def cmd_eval_rag(settings: Settings, args: argparse.Namespace) -> int:
     except QuestionError as e:
         raise SetupError(str(e)) from None
     return 0
+
+
+REPORTS = Path("data/evals")
+DATA = Path(__file__).parent / "evals" / "data"
 
 
 # ---------- argument parsing ----------
@@ -300,9 +358,14 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
 
-    evals = sub.add_parser("eval", help="run the eval suite")
+    def with_model_options(p: argparse.ArgumentParser, repeat: int) -> argparse.ArgumentParser:
+        p.add_argument("--model", help="the model to test (default: ANTHROPIC_MODEL in .env)")
+        p.add_argument("--repeat", type=int, default=repeat, help="runs per case")
+        p.add_argument("--only", help="only cases whose name contains this")
+        return p
+
+    evals = with_model_options(sub.add_parser("eval", help="whole tasks, end to end"), 1)
     evals.add_argument("--tasks", default=str(Path(__file__).parent / "evals" / "tasks"))
-    evals.add_argument("--only", help="run only tasks whose name contains this")
 
     rag = sub.add_parser("eval-rag", help="score code search on questions with known answers")
     rag.add_argument("--root", help="the project to search (default: the workspace)")
@@ -311,6 +374,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     rag.add_argument("--hash", action="store_true", help="no embedding model (offline)")
     rag.add_argument("--code-only", action="store_true", help="only .py files, without tests")
+
+    policy = sub.add_parser("eval-policy", help="score the command guardrail on labelled commands")
+    policy.add_argument(
+        "--cases",
+        default=str(DATA / "commands.json"),
+        help="the labelled commands (data/commands_holdout.json = the held-out set)",
+    )
+    redaction = sub.add_parser("eval-redaction", help="score secret redaction on fake keys")
+    redaction.add_argument(
+        "--samples",
+        default=str(DATA / "redaction.json"),
+        help="the samples (data/redaction_holdout.json = the held-out set)",
+    )
+    judge = with_model_options(sub.add_parser("eval-judge", help="score the AI judge"), 3)
+    judge.add_argument("--cases", default=str(DATA / "judge_cases.json"),
+                       help="cases (data/judge_holdout.json = the held-out set)")  # fmt: skip
+    steps = with_model_options(sub.add_parser("eval-tools", help="score single tool choices"), 3)
+    steps.add_argument("--cases", default=str(DATA / "tool_cases.json"))
     return parser
 
 
@@ -324,6 +405,10 @@ COMMANDS = {
     "mcp-tools": cmd_mcp_tools,
     "eval": cmd_eval,
     "eval-rag": cmd_eval_rag,
+    "eval-policy": cmd_eval_policy,
+    "eval-redaction": cmd_eval_redaction,
+    "eval-judge": cmd_eval_judge,
+    "eval-tools": cmd_eval_tools,
 }
 
 

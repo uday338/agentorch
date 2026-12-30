@@ -30,6 +30,18 @@ async def test_answer_without_tools(ctx, tmp_path):
     assert result.usage.input_tokens == 10 and result.usage.output_tokens == 5
 
 
+async def test_a_reply_with_no_content_ends_the_run_instead_of_crashing(ctx, tmp_path):
+    registry, config = setup(tmp_path)
+    empty = reply("end_turn")
+    empty.content = None  # what Ollama sometimes sends
+    messages = [{"role": "user", "content": "hi"}]
+
+    result = await run_agent(ctx, FakeClient([empty]), messages, registry, config)
+
+    assert result.stop == "done"
+    assert messages == [{"role": "user", "content": "hi"}]  # no empty assistant message
+
+
 async def test_sends_model_system_prompt_and_tools(ctx, tmp_path):
     registry, config = setup(tmp_path, system="be brief", max_tokens=123)
     client = FakeClient([reply("end_turn", text("ok"))])
