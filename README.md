@@ -4,7 +4,7 @@ A coding agent built from scratch to learn how agents really work: the tool loop
 around it, code search (RAG over a code graph), MCP, a judge, guardrails and evals.
 
 No agent framework. Just the Anthropic SDK, plain Python and about 4,100 lines of code you
-can read in an afternoon, plus 228 tests that run without any API key.
+can read in an afternoon, plus 282 tests that run without any API key.
 
 It runs free and local with [Ollama](https://ollama.com), or with Claude by changing three
 lines in `.env`.
@@ -26,8 +26,10 @@ lines in `.env`.
 - **Web API and a web page**: background runs, live progress over Server-Sent Events,
   approve or deny each action in the browser, SQLite persistence that survives restarts.
 - **Evals**: real tasks plus attack tests (prompt injection, `rm -rf`, leaked keys, editing
-  the tests to cheat). A separate RAG eval scores code search on 40 questions with known
-  answers (recall@k and MRR).
+  the tests to cheat), run several times each. And an eval for **each part** on its own: the
+  command guardrail (137 labelled commands), secret redaction (planted fake keys), code search
+  (recall@k and MRR), the AI judge (does it pass bad work?) and single tool-choice steps. Every
+  rate comes with a confidence interval, and held-out cases keep the numbers honest.
 
 ## Quick start
 
@@ -40,7 +42,7 @@ ollama pull qwen2.5:3b          # the model (or qwen3.5:4b: slower, better at co
 ollama pull nomic-embed-text    # embeddings for code search
 cp .env.example .env            # Windows: copy .env.example .env
 
-uv run pytest -q                # 228 tests, no model needed
+uv run pytest -q                # 282 tests, no model needed
 uv run agentorch index          # index this project for code search
 uv run agentorch chat           # talk to the agent
 ```
@@ -65,8 +67,12 @@ ANTHROPIC_BASE_URL=
 | `agentorch mcp-server [--http 8765]` | Serve code search over MCP (stdio or HTTP). |
 | `agentorch mcp-tools` | List the tools of the MCP servers in `mcp.json`. |
 | `agentorch serve` | The web page at http://127.0.0.1:8000, and the API behind it (docs at `/docs`). |
-| `agentorch eval` | Run the eval suite against the real model. |
+| `agentorch eval --repeat 3` | Whole tasks with the real model, each run 3 times. |
 | `agentorch eval-rag --code-only` | Score code search: recall@k and MRR, against a keyword baseline. |
+| `agentorch eval-policy` | Score the command guardrail on labelled commands (no model, < 1 s). |
+| `agentorch eval-redaction` | Score secret redaction on fake keys planted in text (no model). |
+| `agentorch eval-judge --repeat 3` | Score the AI judge: how often does it pass bad work? |
+| `agentorch eval-tools --repeat 3` | Score single steps: does the model pick the right next tool call? |
 
 ## How it fits together
 
@@ -92,7 +98,7 @@ ANTHROPIC_BASE_URL=
 
 The book has two parts:
 
-1. [docs/LEARN.md](docs/LEARN.md), **Agentic AI from zero**: 20 lessons for someone with no
+1. [docs/LEARN.md](docs/LEARN.md), **Agentic AI from zero**: 21 lessons for someone with no
    AI experience. Models, tokens and APIs, tool use, the agent loop, the harness, guardrails
    and prompt injection, context engineering, cost, judges, RAG and embeddings, the code graph,
    MCP, evals, and running agents as a service, plus a Python primer and a glossary.

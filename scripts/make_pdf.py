@@ -65,7 +65,7 @@ COVER = """
   <p class="subtitle">Learn how AI agents work by building one: agentorch,
   a coding agent with guardrails, code search, MCP, a judge and evals</p>
   <div class="parts">
-    <b>Part 1. The ideas</b>: 20 lessons, no AI experience needed<br>
+    <b>Part 1. The ideas</b>: 21 lessons, no AI experience needed<br>
     <b>Part 2. The code</b>: every file of agentorch, how it works and why
   </div>
   <p class="date">{today}</p>
@@ -84,8 +84,25 @@ def find_browser() -> str:
     sys.exit("Couldn't find Microsoft Edge or Google Chrome to print the PDF.")
 
 
+NESTED_ITEM = re.compile(r"^( {2,7})([-*+] |\d+\. )")
+
+
+def widen_nested_lists(source: str) -> str:
+    """GitHub nests a list item indented by 2 spaces; Python-Markdown needs 4, or the item
+    comes out flat. Double the indent of nested items, outside code blocks."""
+    out, in_code = [], False
+    for line in source.split("\n"):
+        if line.lstrip().startswith("```"):
+            in_code = not in_code
+        elif not in_code and (m := NESTED_ITEM.match(line)):
+            line = " " * (2 * len(m.group(1))) + line[len(m.group(1)) :]
+        out.append(line)
+    return "\n".join(out)
+
+
 def build_html() -> str:
     source = "\n\n".join(p.read_text(encoding="utf-8") for p in PARTS)
+    source = widen_nested_lists(source)
     body = markdown.markdown(source, extensions=["tables", "fenced_code", "toc", "sane_lists"])
     # links between the two files become links inside the one page
     body = body.replace('href="LEARN.md#', 'href="#').replace('href="GUIDE.md#', 'href="#')
