@@ -1,6 +1,6 @@
 """The command line: `uv run agentorch <command>`.
 
-agentorch chat                                talk to the agent; it asks before risky steps
+agentorch chat [--after-edit "ruff check {path}"]   talk to the agent; it asks before risky steps
 agentorch run "fix the failing test" --check "uv run pytest -q"     one task, judged
 agentorch index [path | https://github.com/owner/repo] [--hash]     build the code index
 agentorch search "where are retries handled" [--root path]          semantic + graph search
@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from agentorch.agent.agent import add_user_text, run_agent
+from agentorch.agent.hooks import Hooks, check_after_edit
 from agentorch.core.context import Ctx
 from agentorch.core.logs import configure_logging, get_logger
 from agentorch.core.settings import Settings
@@ -69,6 +70,10 @@ class TerminalPrinter:
             print(f"\nagent> {data['text']}\n")
         elif event == "context_compacted":
             print(f"  (cleared {data['cleared_tool_results']} old tool results to save context)")
+        elif event == "stop_refused":
+            print(f"  (a hook says it isn't finished: {short(' '.join(data['reasons']), 300)})")
+        elif event == "hook_error":
+            print(f"  (the {data['hook']} {data['kind']} hook failed: {short(data['error'], 200)})")
         elif event == "judge_verdict":
             verdict = "PASS" if data["passed"] else "FAIL"
             print(f"  judge ({data['source']}): {verdict}: {short(data['reason'], 400)}")
@@ -102,6 +107,14 @@ def workspace_of(settings: Settings, args: argparse.Namespace) -> Path:
     return workspace
 
 
+def hooks_of(args: argparse.Namespace, workspace: Path) -> Hooks:
+    """--after-edit "ruff check {path}" -> a post_tool hook that checks every edited .py file."""
+    hooks = Hooks()
+    for command in getattr(args, "after_edit", None) or []:
+        hooks.post_tool.append(check_after_edit(workspace, command))
+    return hooks
+
+
 # ---------- commands ----------
 
 
@@ -109,6 +122,7 @@ async def cmd_chat(settings: Settings, args: argparse.Namespace) -> int:
     workspace = workspace_of(settings, args)
     client = make_client(settings)
     config = make_config(settings, workspace, args.approval)
+    hooks = hooks_of(args, workspace)
     async with open_toolbox(settings, workspace, warn=warn) as registry:
         print(f"agentorch | model {config.model} | approvals: {config.approval_mode}")
         print(f"workspace {workspace}")
@@ -128,7 +142,7 @@ async def cmd_chat(settings: Settings, args: argparse.Namespace) -> int:
             add_user_text(messages, line)
             result = await run_agent(
                 ctx, client, messages, registry, config,
-                approver=ask_in_terminal, on_event=TerminalPrinter(),
+                approver=ask_in_terminal, on_event=TerminalPrinter(), hooks=hooks,
             )  # fmt: skip
             if result.stop != "done":
                 print(f"agent> {result.text}")
@@ -140,6 +154,7 @@ async def cmd_run(settings: Settings, args: argparse.Namespace) -> int:
     config = make_config(settings, workspace, args.approval)
     messages: list[dict[str, Any]] = [{"role": "user", "content": args.task}]
     printer = TerminalPrinter()
+    hooks = hooks_of(args, workspace)
     async with open_toolbox(settings, workspace, warn=warn) as registry:
         checks = args.check or settings.judge_checks
         if args.judge or args.check:
@@ -147,7 +162,7 @@ async def cmd_run(settings: Settings, args: argparse.Namespace) -> int:
                 new_ctx(), client, messages, registry, config,
                 workspace=workspace, checks=checks, use_ai_judge=not args.no_ai_judge,
                 judge_model=settings.judge_model, max_revisions=args.max_revisions,
-                approver=ask_in_terminal, on_event=printer,
+                approver=ask_in_terminal, on_event=printer, hooks=hooks,
             )  # fmt: skip
             u = judged.usage
             verdict = "ACCEPTED" if judged.accepted else "NOT ACCEPTED"
@@ -156,7 +171,7 @@ async def cmd_run(settings: Settings, args: argparse.Namespace) -> int:
             return 0 if judged.accepted else 1
         result = await run_agent(
             new_ctx(), client, messages, registry, config,
-            approver=ask_in_terminal, on_event=printer,
+            approver=ask_in_terminal, on_event=printer, hooks=hooks,
         )  # fmt: skip
         if result.stop != "done":
             print(result.text)
@@ -324,6 +339,8 @@ def build_parser() -> argparse.ArgumentParser:
     def with_workspace(p: argparse.ArgumentParser) -> argparse.ArgumentParser:
         p.add_argument("--workspace", help="project folder (default: WORKSPACE in .env, or .)")
         p.add_argument("--approval", choices=["ask", "auto", "deny"], help="approval mode")
+        p.add_argument("--after-edit", action="append", metavar="CMD",
+                       help='check run after each .py edit, e.g. "ruff check {path}"')  # fmt: skip
         return p
 
     with_workspace(sub.add_parser("chat", help="talk to the agent"))

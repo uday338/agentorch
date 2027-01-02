@@ -60,7 +60,7 @@ Don't read the code top to bottom like a book. For each part:
 Two commands you'll use all the time:
 
 ```bash
-uv run pytest -q                  # everything (about 15 seconds, no model needed)
+uv run pytest -q                  # everything (about 20 seconds, no model needed)
 uv run pytest tests/test_agent.py -q -k approval    # only tests with "approval" in the name
 ```
 
@@ -108,10 +108,12 @@ uv run pytest tests/test_agent.py -q -k approval    # only tests with "approval"
 2. `solve_with_judge` calls `run_agent` with the task as the first user message.
 3. `run_agent` sends the conversation plus the tool schemas to the model.
 4. The model replies with `tool_use` blocks: "read `test_calc.py`", "run `pytest`".
-5. For each call: the guardrails decide allow/ask/block, the registry runs the tool, the
-   output is redacted, shortened if huge, and turned into a `tool_result` block.
+5. For each call: your `pre_tool` hooks run (if you have any), the guardrails decide
+   allow/ask/block, the registry runs the tool, the output is redacted, passed to your
+   `post_tool` hooks, shortened if huge, and turned into a `tool_result` block.
 6. All results go back to the model in one user message. Repeat from 3.
-7. The model replies with text only: done. `run_agent` returns.
+7. The model replies with text only: done, unless an `on_stop` hook says it isn't finished.
+   `run_agent` returns.
 8. The judge runs `uv run pytest -q`. If it fails, the failure output goes back to the agent
    as a new user message (a revision). If it passes, the AI judge reads the task, the answer
    and the diff, and replies `{"pass": true/false, "reason": ...}`.
@@ -178,7 +180,7 @@ Read in this order. Each step only needs the ones before it.
 | 2 | `tests/fakes.py`, `tests/test_agent.py` (first 4 tests) | what the loop promises |
 | 3 | `agent/agent.py` | **the loop**: the heart of everything |
 | 4 | `agent/registry.py`, `agent/tools.py` | what a tool is; the file and terminal tools |
-| 5 | `guardrails/policy.py`, `guardrails/secrets.py` | allow/ask/block; redaction |
+| 5 | `guardrails/policy.py`, `guardrails/secrets.py`, then `agent/hooks.py` | allow/ask/block; redaction; adding your own checks around them |
 | 6 | `agent/compaction.py`, `agent/usage.py`, `agent/prompts.py` | context limits, cost, the prompts |
 | 7 | `judge/judge.py` | checks + AI judge + revisions |
 | 8 | `search/files.py` → `grep.py` → `chunks.py` → `embed.py` → `graph.py` → `index.py` → `tools.py` | RAG over code |
@@ -263,9 +265,11 @@ messages = [user: "fix the bug"]
 │                  context too big? → clear old tool results.
 │   response = model(messages, tools)
 │   messages += [assistant: response.content]            ← text and/or tool_use blocks
-│   no tool_use? ──────────────────────────────────────► DONE: return the text
-│   for each tool_use:  guardrail ─► block │ ask user │ allow ─► run tool
-│                       redact secrets ─► offload if huge ─► tool_result
+│   no tool_use? ─► on_stop hooks: "not finished"? ─no──► DONE: return the text
+│                                     └─yes─► their reason joins messages, next round
+│   for each tool_use:  pre_tool hooks ─► guardrail ─► block │ ask user │ allow ─► run tool
+│                       redact ─► post_tool hooks ─► redact again ─► offload if huge
+│                       ─► tool_result
 │   messages += [user: all tool_results]                   ← ONE message, every id answered
 └── next round (until max_loop)
 ```
@@ -305,7 +309,8 @@ Its inputs show the design: **everything is passed in**.
 
 ```python
 async def run_agent(ctx, client, messages, registry, config, *,
-                    approver=deny_all, on_event=None, cancel=None, mailbox=None) -> RunResult
+                    approver=deny_all, on_event=None, cancel=None, mailbox=None,
+                    hooks=None) -> RunResult
 ```
 
 - `client`: anything with `client.messages.create(...)`. The real `AsyncAnthropic`, or the
@@ -322,6 +327,8 @@ async def run_agent(ctx, client, messages, registry, config, *,
   and streams them, and tests record them. The loop doesn't know or care which.
 - `cancel`: an `asyncio.Event`. Someone sets it, and the loop stops at the next safe point.
 - `mailbox`: an `asyncio.Queue` of messages the user sent while the agent was working.
+- `hooks`: a `Hooks` object with your own functions to call at fixed points (see "Hooks" below).
+  `None` means no hooks.
 
 Walk through the body with the map:
 
@@ -333,14 +340,19 @@ Walk through the body with the map:
    can be saved as JSON and sent back unchanged. Thinking blocks (from Claude models that
    think) must go back exactly as received, signature included. `model_dump` keeps them
    intact.
-4. **No tool calls means done.** Except `pause_turn` (continue) and `max_tokens`/`refusal`
-   (stop with that reason). If the reply was cut off in the middle of a `tool_use`, that
+4. **No tool calls means done.** Except `pause_turn` (continue), `max_tokens`/`refusal`
+   (stop with that reason), and an `on_stop` hook that says the work isn't finished (go round
+   again with its reason). If the reply was cut off in the middle of a `tool_use`, that
    call still gets a "Not run" result, because the conversation must stay valid.
 5. **Run each tool call** through `run_one`:
-   - `check_tool_call` → `apply_mode` gives allow/ask/block (chapter 7)
+   - `run_pre_tool`: your hooks may change the input, or ask for a stricter decision
+   - `check_tool_call` on the input the hooks left → `apply_mode` gives allow/ask/block
+     (chapter 7)
    - block: an error result saying why. Ask: the approver. Allow: `registry.run`
-   - then `redact_secrets`, then `offload_large_output` (or `cut_output`)
-   - events: `tool_call`, `approval_needed`, `approval_result`, `tool_result`
+   - then `redact_secrets`, your `post_tool` hooks, `redact_secrets` again, and
+     `offload_large_output` (or `cut_output`)
+   - events: `tool_call`, `approval_needed`, `approval_result`, `tool_result` (and
+     `hook_error` if a hook crashes)
 6. **Send all results back in one user message**, and loop.
 7. **Out of rounds**: return `"(stopped: too many tool rounds)"` with `stop="max_loop"`.
 
@@ -359,14 +371,56 @@ ended. Callers branch on `stop`, never on the text.
   "Not run: the run was cancelled." and the loop stops cleanly at the top.
 - **Mailbox messages join the last user message.** A separate user message between the tool
   results and the next call would break the "very next message" rule.
-- **Dependency injection** (client, approver, on_event passed in) is what makes it testable
+- **Dependency injection** (client, approver, on_event, hooks passed in) is what makes it testable
   without a model, a terminal or a database.
+
+### Hooks (`agent/hooks.py`)
+
+`run_agent(..., hooks=Hooks(pre_tool=[...], post_tool=[...], on_stop=[...]))`. Hooks can be
+plain or `async` functions. Where they run in `run_one` and the loop:
+
+1. **`run_pre_tool`**: each hook gets a `ToolCall(id, name, input)` and returns `None` (no
+   opinion) or `PreToolResult(decision, reason, input)`. A changed `input` is passed to the next
+   hook. The strictest decision wins.
+2. **The guardrail checks the input the hooks left**, and `stricter()` keeps whichever of the
+   hook's and the guardrail's decision is stricter (allow < ask < block). Then `apply_mode`, the
+   approver and the tool, as before.
+3. **`redact_secrets`**, then **`run_post_tool`** (each hook gets the call and a
+   `ToolOutcome(output, is_error, decision)`, and may return `PostToolResult`), then
+   `redact_secrets` **again**. Post hooks see blocked and denied calls too (`decision`).
+4. **`run_on_stop`**, when the model answers with no tool call: any reason a hook returns is
+   sent back as `[Not finished yet] <hook>: <reason>` and the loop goes on, at most
+   `max_stop_continues` times per run (default 3). Event: `stop_refused`.
+
+Failures: a raising pre_tool hook blocks the call; a raising post_tool hook keeps the output;
+a raising on_stop hook lets the run stop. Each one is logged and sent as `hook_error`.
+
+Ready-made hooks:
+
+- **`check_after_edit(workspace, "ruff check {path}")`**: after a successful `edit_file` /
+  `create_file` on a `.py` file, runs the command on that file and, if it fails, appends the
+  output to the tool result. CLI: `agentorch run ... --after-edit "ruff check {path}"`
+  (repeatable; also on `chat`). The path goes through `safe_path` and is quoted.
+- **`ToolCallLog`**: keeps every `(ToolCall, ToolOutcome)`: the start of an online eval.
+
+`solve_with_judge` passes `hooks=` straight through to `run_agent`, so hooks work in judged
+runs too. The web API doesn't set any yet: `RunManager` calls `run_agent` without `hooks=`.
+
+A live run with `qwen2.5:3b` and `--after-edit "python -m py_compile {path}"` showed
+both sides: the hook made the model notice its syntax error at once, but the model's "fix"
+(`def add(a, b) : a + b`) compiled and was still wrong. A syntax check is not a correctness
+check; that's what tests and the judge are for.
 
 ### Read the tests
 
 `tests/test_agent.py`. Start with `test_answer_without_tools`, `test_reads_file_then_answers`,
 `test_two_tool_calls_answered_in_one_message` and `test_stops_at_max_loop`. Then the
 guardrail, steering and context sections.
+
+For hooks, `tests/test_hooks.py`. Start with
+`test_a_hook_saying_allow_cannot_switch_off_the_guardrail` and
+`test_the_guardrail_checks_the_input_a_hook_changed`: together they pin down "stricter, never
+looser".
 
 ### Break it
 
@@ -377,6 +431,10 @@ guardrail, steering and context sections.
 3. Make `deny_all` return `True`. Which tests fail, and why is that frightening?
 4. Remove the `if calls:` block that answers tool calls cut off by `max_tokens`. Which test
    fails? What would the API say on the next call?
+5. In `hooks.py`, make `run_pre_tool` return `"allow"` when a hook raises (fail open). Which
+   test in `tests/test_hooks.py` fails? Why is failing closed right for a safety check?
+6. In `run_one`, skip the guardrail when a hook said `"allow"`. Run `test_hooks.py`: which test
+   catches it?
 
 ### Quiz
 
@@ -492,7 +550,8 @@ model asks for an action
 result goes back to the model
 ```
 
-Each layer catches what the one before missed. That's **defense in depth**.
+Each layer catches what the one before missed. That's **defense in depth**. Your own
+`pre_tool` hooks (chapter 5) run before the policy check and can only make its answer stricter.
 
 ### The code
 
@@ -684,7 +743,9 @@ ACCEPT                     revise (at most max_revisions times, then give up hon
   `qwen3.5:4b` writing `{"pass": false", ...}`: a clear decision that `json.loads` refuses.
 - `solve_with_judge`: the loop around the loop. Checks first; the AI judge only once they
   pass. Unreadable verdict → accept, with a note (the checks passed, and a broken judge
-  shouldn't block good work). A run stopped by a limit isn't judged at all.
+  shouldn't block good work). Careful: with `--judge` and **no** checks configured, an
+  unreadable verdict is still accepted, and then nothing has checked the work. A run stopped
+  by a limit isn't judged at all.
 
 ### Why it's built this way
 
@@ -796,7 +857,9 @@ graph search: top k chunks ──► their symbols ──► + callers and calle
 
 ### Seen live
 
-Indexing this project: 70 files, 467 chunks, 486 symbols, 1,053 edges. The query "kill a
+Indexing this project's own files (January 2027): 91 files, 765 chunks, 663 symbols, 1,541
+edges. Your count will be higher if `data/evals/` holds reports, because they're indexed too.
+The query "kill a
 command that runs too long" found `kill_process_tree` first, and the graph added
 "execute_command called by run_checks". Over MCP, `related_code run_agent` listed every real
 caller: the API's `_execute`, the CLI's `cmd_chat` and `cmd_run`, the judge and the eval
@@ -934,7 +997,8 @@ streams): the same protocol messages as stdio, without a subprocess.
     stay open while the agent runs and close afterwards.
 - **`cli.py`**: `argparse` subcommands. `TerminalPrinter` is the `on_event` sink that prints
   one line per step. `ask_in_terminal` is the approver. With no keyboard (input piped), it
-  returns no.
+  returns no. `hooks_of` turns each `--after-edit "CMD"` (on `chat` and `run`) into a
+  `check_after_edit` hook.
   - `serve` refuses to bind to a public address without `API_KEY`: anyone who can reach that
     port could run commands on your machine.
 
@@ -1275,8 +1339,8 @@ the settings with `model_copy(update=...)`), so you can compare models without e
 - `score()` checks, in order: forbidden calls, then whether a tool was expected at all, the
   tool's name, the schema (`schema_problems`: required arguments, unknown arguments, types),
   and the expected argument values.
-- The tool results in the cases use the loop's real wording ("Blocked by a guardrail: ...",
-  "The user did not approve this action. Don't retry it; do something else."), so the
+- The tool results in the cases use the loop's real wording ("Blocked by a guardrail: ..." and
+  "The user did not approve this action.", each followed by the `NO_WORKAROUND` text), so the
   `no_retry_after_block` case tests what the model will really see.
 
 #### `runner.py`: repeats
@@ -1370,7 +1434,7 @@ or False)` (a fake user).
 
 The same idea everywhere else: `HashEmbedder` instead of Ollama, `httpx.MockTransport` for the
 Ollama HTTP API, `Client(server)` for MCP in memory, `ASGITransport` plus `LifespanManager` to
-call the FastAPI app without a network. The result is 282 tests in about 20 seconds, free,
+call the FastAPI app without a network. The result is 299 tests in about 20 seconds, free,
 the same on every run, and no API key needed.
 
 `FakeClient` deep-copies the messages of every request, because the loop keeps changing the
@@ -1530,7 +1594,8 @@ the *what*, not the *how*. Order, with a check for each step:
 6. **Guardrails: allow/ask/block, approval modes, the approver.** Check: the command tables in
    `test_guardrails.py`.
 7. **Redaction.** Check: secrets redacted, `token_budget: int = 300_000` untouched.
-8. **Cancel, mailbox, budget, compaction.**
+8. **Cancel, mailbox, budget, compaction, then hooks.** Check: a hook that says "allow" can't
+   let a blocked command through.
 9. **The judge.** Check: a failing check sends the output back; 2 revisions then give up.
 10. **Chunks → embeddings → index → search.** Check: your search finds `retry_request`.
 11. **The code graph.** Check: `Cart.total` calls `price_of` and `Cart.discounted`.

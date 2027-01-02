@@ -6,14 +6,16 @@
     │        │
     │   no tool calls ──► done: return the final text
     │        │
-    │   for each tool call:  guardrail ─► block / ask the user / allow
-    │                                         │
-    │                                  run the tool ─► redact secrets ─► offload if huge
+    │   for each tool call:  pre_tool hooks ─► guardrail ─► block / ask the user / allow
+    │                                                          │
+    │                     run the tool ─► redact ─► post_tool hooks ─► redact ─► offload if huge
     │        │
     └── send all tool results back as one user message
 
-Everything the loop needs is passed in (client, tools, approver, event sink), so tests can
-hand it fakes: a fake model, a fake user who says yes or no.
+    no tool calls ─► on_stop hooks: "not done yet"? ─► their reason goes back to the model
+
+Everything the loop needs is passed in (client, tools, approver, event sink, hooks), so tests
+can hand it fakes: a fake model, a fake user who says yes or no. Hooks are in hooks.py.
 """
 
 import asyncio
@@ -23,6 +25,15 @@ from pathlib import Path
 from typing import Any, Literal
 
 from agentorch.agent.compaction import compact_messages, offload_large_output
+from agentorch.agent.hooks import (
+    Hooks,
+    ToolCall,
+    ToolOutcome,
+    run_on_stop,
+    run_post_tool,
+    run_pre_tool,
+    stricter,
+)
 from agentorch.agent.prompts import NO_WORKAROUND, SYSTEM_PROMPT
 from agentorch.agent.registry import ToolRegistry, cut_output
 from agentorch.agent.usage import Usage
@@ -139,14 +150,21 @@ async def run_agent(
     on_event: EventSink | None = None,
     cancel: asyncio.Event | None = None,
     mailbox: asyncio.Queue[str] | None = None,
+    hooks: Hooks | None = None,
 ) -> RunResult:
     """Run the tool loop until the model stops asking for tools, or a limit is hit.
 
     `messages` is updated in place: afterwards it holds the whole conversation, so you can
     append another user message and call run_agent again to continue."""
     emit = on_event or _ignore
+    hooks = hooks or Hooks()
     usage = Usage()
     last_text = ""
+    stop_continues = 0
+
+    async def hook_error(kind: str, name: str, error: Exception) -> None:
+        ctx.log.warning("hook_error", kind=kind, hook=name, error=str(error))
+        await emit("hook_error", {"kind": kind, "hook": name, "error": str(error)})
 
     async def finish(stop: StopReason, rounds: int) -> RunResult:
         text = last_text if stop == "done" else STOP_MESSAGES[stop]
@@ -156,9 +174,15 @@ async def run_agent(
         return RunResult(text, stop, rounds, usage)
 
     async def run_one(call: dict[str, Any]) -> dict[str, Any]:
-        name, tool_input, call_id = call["name"], call.get("input") or {}, call["id"]
+        asked = ToolCall(call["id"], call["name"], call.get("input") or {})
+        # Hooks first: they may change the input or be stricter. Then the guardrail checks the
+        # input as the hooks left it, and the strictest decision wins (hooks can't loosen it).
+        changed, hook_decision, hook_reason = await run_pre_tool(hooks, asked, hook_error)
+        name, tool_input, call_id = changed.name, changed.input, changed.id
         tool = registry.get(name)
         verdict = check_tool_call(tool, tool_input) if tool else Verdict("allow", "unknown tool")
+        if stricter(hook_decision, verdict.decision) != verdict.decision:
+            verdict = Verdict(hook_decision, hook_reason)
         verdict = apply_mode(verdict, config.approval_mode)
         ctx.log.info("tool_call", tool=name, decision=verdict.decision, reason=verdict.reason)
         await emit(
@@ -183,6 +207,10 @@ async def run_agent(
             output, is_error = await registry.run(name, tool_input)
 
         output = redact_secrets(output)
+        if hooks.post_tool:  # hooks see redacted output; what they add is redacted again
+            outcome = ToolOutcome(output, is_error, verdict.decision)
+            outcome = await run_post_tool(hooks, changed, outcome, hook_error)
+            output, is_error = redact_secrets(outcome.output), outcome.is_error
         if config.workspace is not None:
             output = offload_large_output(output, config.workspace, call_id)
         else:
@@ -236,6 +264,13 @@ async def run_agent(
                 continue
             if stop in ("max_tokens", "refusal"):
                 return await finish(stop, round_number)
+            if hooks.on_stop and stop_continues < hooks.max_stop_continues:
+                reasons = await run_on_stop(hooks, last_text, messages, hook_error)
+                if reasons:  # not done yet: tell the model why, and go round again
+                    stop_continues += 1
+                    await emit("stop_refused", {"reasons": reasons})
+                    add_user_text(messages, "[Not finished yet] " + " ".join(reasons))
+                    continue
             return await finish("done", round_number)
 
         # ---- run the tools, then send ALL results back in ONE user message ----
