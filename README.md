@@ -3,8 +3,8 @@
 A coding agent built from scratch to learn how agents really work: the tool loop, the harness
 around it, code search (RAG over a code graph), MCP, a judge, guardrails and evals.
 
-No agent framework. Just the Anthropic SDK, plain Python and about 4,100 lines of code you
-can read in an afternoon, plus 282 tests that run without any API key.
+No agent framework. Just the Anthropic SDK, plain Python and about 5,400 lines of code
+(4,100 without the evals) you can read in a day, plus 299 tests that run without any API key.
 
 It runs free and local with [Ollama](https://ollama.com), or with Claude by changing three
 lines in `.env`.
@@ -17,6 +17,8 @@ lines in `.env`.
   workspace folder.
 - **Guardrails** in code, not in the prompt: a workspace fence, blocked files (`.env`,
   `.git`), allow/ask/block rules for every action, approvals, secret redaction, budgets.
+- **Hooks**: your own code before a tool, after a tool and before stopping (for example a
+  linter after every edit). Hooks can make a call stricter, never looser.
 - **Judge**: real checks (your tests) first, then an AI reviewer. Failed work goes back to
   the agent for at most 2 revisions.
 - **Code search**: grep, embeddings (`nomic-embed-text`) over AST chunks, and a code graph of
@@ -42,7 +44,7 @@ ollama pull qwen2.5:3b          # the model (or qwen3.5:4b: slower, better at co
 ollama pull nomic-embed-text    # embeddings for code search
 cp .env.example .env            # Windows: copy .env.example .env
 
-uv run pytest -q                # 282 tests, no model needed
+uv run pytest -q                # 299 tests, no model needed
 uv run agentorch index          # index this project for code search
 uv run agentorch chat           # talk to the agent
 ```
@@ -61,6 +63,7 @@ ANTHROPIC_BASE_URL=
 |---|---|
 | `agentorch chat` | Talk to the agent. It asks before changing files or running unknown commands. |
 | `agentorch run "task" --check "uv run pytest -q"` | One task, judged. Exit code 0 only if accepted. |
+| `agentorch run "task" --after-edit "ruff check {path}"` | Check every edited `.py` file and show the model the problems at once. Repeatable; also works with `chat`. |
 | `agentorch index [folder \| https://github.com/owner/repo]` | Build the code index (`--hash` works offline). |
 | `agentorch search "where are retries handled"` | Semantic search plus connected code from the graph. |
 | `agentorch symbol run_agent` | Where a symbol is defined, what calls it, what it calls. |
@@ -85,7 +88,7 @@ ANTHROPIC_BASE_URL=
                      +-----> run_agent (agent/agent.py) <----+     |
                             the loop: model -> tools -> model |    |
                                   |                           |    |
-            guardrails/  <-- every tool call is checked       |    |
+       your hooks, then guardrails/  <-- every tool call      |    |
                                   |                           |    |
          ToolRegistry:  file + terminal tools (agent/tools.py)|    |
                         code search (search/) <---------------+----+

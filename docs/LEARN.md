@@ -761,8 +761,8 @@ async def run_agent(client, messages, tools, max_rounds=20):
     return "(stopped: too many tool rounds)"
 ```
 
-The real one adds guardrails, approvals, events, cancellation, budgets and context management,
-but this is the skeleton. If you understand these 15 lines, you understand what an agent is.
+The real one adds guardrails, approvals, hooks, events, cancellation, budgets and context
+management, but this is the skeleton. If you understand these 15 lines, you understand what an agent is.
 
 ### A worked example: fixing a bug
 
@@ -803,6 +803,9 @@ same failing call, or wander off. So every agent needs several ways to stop:
 | too many tokens used | runaway cost | `budget` |
 | reply cut off, or refused | can't continue safely | `max_tokens`, `refusal` |
 | the user cancels | a human said stop | `cancelled` |
+
+One thing can delay the normal end: an **on_stop hook** (Lesson 7) may answer "not finished yet"
+and send the model back to work, at most 3 times per run by default.
 
 The caller looks at **why** it stopped, not just the text, because "too many rounds" and
 "done" can both come with a sentence that sounds like success.
@@ -855,6 +858,7 @@ The **harness** is everything around the model that turns its text into useful, 
 - **approvals**: asking a human before risky actions
 - **verification**: checking that the work is really done (Lesson 12)
 - **events and logs**: a record of every step, so you can see what happened
+- **hooks**: places to plug in your own code (later in this lesson)
 - **persistence**: saving runs so they survive a restart (Lesson 19)
 
 **Harness engineering** is designing all of that. The same model in a better harness does
@@ -880,6 +884,7 @@ engine without brakes is a danger.
 | context management | what if the conversation gets too big? | `agent/compaction.py` |
 | limits and usage | when must it stop? what did it cost? | `AgentConfig`, `agent/usage.py` |
 | events | what is it doing right now? | `on_event` |
+| hooks | how do I add my own checks without editing the loop? | `agent/hooks.py` |
 | judge | is the work really done? | `judge/judge.py` |
 | store | what if the server restarts? | `api/store.py` |
 
@@ -893,9 +898,10 @@ Instead, it's given:
 - an `approver` function (the terminal asks you, the web API waits for a click, a test always
   says yes or no)
 - an `on_event` function (the terminal prints, the API saves and streams, a test records)
+- optional `hooks`: your own functions, called at fixed points (below)
 
 This is called **dependency injection**. It's why the same loop works in the CLI, in the web
-API and in 282 tests, without changing a line.
+API and in 299 tests, without changing a line.
 
 ### Seeing what happened
 
@@ -904,10 +910,41 @@ what did it ask for, what came back? So the harness records every step as an **e
 (`tool_call`, `approval_needed`, `tool_result`, `assistant_text`, `done`, ...) and every log line carries the
 **run id**, so you can follow one run among many. In production this is called **tracing**.
 
+### Hooks: your own code at fixed points
+
+Passing things in goes one step further with **hooks**: places in the loop where you can plug
+in your own code without editing the loop. Most agent frameworks have them (Claude Code, the
+Agent SDK, LangGraph). agentorch has three:
+
+```
+model asks for a tool ──► pre_tool hooks   may change the input, or say "ask" / "block"
+tool has run         ──► post_tool hooks  may change or inspect what the model will read
+model says "done"    ──► on_stop hooks    may answer "not finished yet, because ..."
+```
+
+What they're for:
+
+- **pre_tool**: extra rules ("no reads in `secrets/`", "ask before any network command").
+- **post_tool**: run a linter after every edit and show the model the problems at once; log
+  or **score** each call while the run happens (an online eval).
+- **on_stop**: a cheap check before accepting "done" ("you said nothing about tests").
+
+The design question that matters most: **should the safety rules themselves be hooks?** If the
+guardrail were "just a hook", one forgotten line would switch it off. So in agentorch the
+guardrail and the secret redaction are **not** hooks: they always run, after the pre_tool hooks
+and around the post_tool hooks, and **a hook can make a call stricter but never looser**. A hook
+that says "allow" can't let through what the guardrail blocks; a hook that changes a command
+gets the *new* command checked; anything a hook adds to an output is redacted again.
+
+And when a hook itself crashes, pick the safe side: a broken pre_tool check **blocks** the call
+(fail closed), a broken post_tool hook leaves the real output (fail open), and a broken stop
+check lets the run stop instead of trapping it in a loop.
+
 ### In agentorch
 
 Almost every file. Part 2, chapter 1 has the whole picture on one page, and chapter 5 shows
-how `run_agent` takes its parts as arguments.
+how `run_agent` takes its parts as arguments. Hooks are in `agent/hooks.py`. Try one with
+`uv run agentorch chat --after-edit "ruff check {path}"`.
 
 ### Check yourself
 
@@ -1284,6 +1321,7 @@ per token (you pay in hardware and electricity).
 | tool output | 10,000 characters (8,000 → offloaded) | one huge result flooding the context |
 | `context_chars` | 200,000 characters | the conversation outgrowing the window |
 | `max_revisions` | 2 | the judge sending work back forever |
+| `max_stop_continues` | 3 per run | an `on_stop` hook sending the model back forever |
 | approval wait (web API) | 1 hour, then the answer is no | a run waiting forever for a click nobody makes |
 
 The 20-round example above would hit the 300,000-token budget around round 15, and stop with
@@ -2069,8 +2107,8 @@ Then run the judge on each, several times, and count:
 - **false accepts**: bad work approved. This is the dangerous one: the bad work ships.
 - **false rejects**: good work refused. This costs time (another revision), but nothing breaks.
 - **unreadable verdicts**: replies that aren't the JSON asked for. agentorch counts these as
-  **accepted** when the real checks passed (so a broken judge can't block all work), and the
-  eval counts them the same way. That's a real design decision, and the eval makes its cost
+  **accepted** (so a broken judge can't block all work), and the eval counts them the same way.
+  That's reasonable when real checks passed first, and risky when none were configured. That's a real design decision, and the eval makes its cost
   visible.
 - **consistency**: does the same case get the same verdict every time? If not, a **majority
   vote** of several calls is more reliable than one.
@@ -2285,7 +2323,7 @@ This is only possible because `run_agent` is **given** its client instead of cre
 | an MCP server process | the server object, connected in memory |
 | the web server | the app called directly, without a network |
 
-The result: 282 tests that run in about 20 seconds, for free, with the same result every time.
+The result: 299 tests that run in about 20 seconds, for free, with the same result every time.
 
 ### What fakes can't tell you
 
@@ -2685,6 +2723,7 @@ with "Learn first", which points back to the lessons it builds on.
 | **guardrail** | code that decides whether an action may happen | 9 |
 | **hallucination** | fluent, confident text that's wrong | 1 |
 | **harness** | everything around the model: loop, tools, guardrails, limits, ... | 7 |
+| **hook** | your own code that the harness calls at a fixed point (before a tool, after a tool, before stopping) | 7 |
 | **held-out set** | eval cases never used to tune the system, so their score is honest | 17 |
 | **host** (MCP) | the application that owns the model and connects to MCP servers | 15 |
 | **inference** | using a trained model to produce output | 1 |
